@@ -1,0 +1,86 @@
+name: Deploy
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'lunar-project.zip'
+      - '.github/workflows/deploy.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+  actions: read
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Unzip project
+        id: app
+        run: |
+          set -e
+          ZIP=$(ls -1 *.zip 2>/dev/null | head -n 1 || true)
+          if [ -n "$ZIP" ]; then
+            echo "Unzipping $ZIP"
+            rm -rf _app && mkdir _app
+            unzip -q "$ZIP" -d _app
+            PKG=$(find _app -maxdepth 3 -name package.json -not -path '*/node_modules/*' -not -path '*/__MACOSX/*' | head -n 1)
+          else
+            echo "No zip found, using repository root"
+            PKG=./package.json
+          fi
+          [ -f "$PKG" ] || { echo "package.json not found"; exit 1; }
+          DIR=$(dirname "$PKG")
+          echo "dir=$DIR" >> "$GITHUB_OUTPUT"
+          ls -la "$DIR"
+
+      - name: Install dependencies
+        working-directory: ${{ steps.app.outputs.dir }}
+        run: npm install --no-audit --no-fund
+
+      - name: Type check (non-blocking)
+        working-directory: ${{ steps.app.outputs.dir }}
+        continue-on-error: true
+        run: npm run typecheck
+
+      - name: Build
+        working-directory: ${{ steps.app.outputs.dir }}
+        run: |
+          npm run build
+          test -f dist/index.html
+          ls -la dist
+
+      - name: Setup Pages
+        uses: actions/configure-pages@v5
+
+      - name: Upload artifact
+        uses: actions/upload-pages-artifact@v5
+        with:
+          path: ${{ steps.app.outputs.dir }}/dist
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v5
