@@ -7,11 +7,6 @@ on:
       - 'lunar-project.zip'
       - '.github/workflows/deploy.yml'
   workflow_dispatch:
-    inputs:
-      skip_typecheck:
-        description: 'Build بدون بررسی TypeScript (خطاها همچنان در لاگ چاپ می‌شوند)'
-        type: boolean
-        default: false
 
 permissions:
   contents: read
@@ -26,6 +21,7 @@ concurrency:
 jobs:
   build:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -58,19 +54,15 @@ jobs:
         working-directory: ${{ steps.app.outputs.dir }}
         run: npm install --no-audit --no-fund
 
-      - name: Type check (informational)
-        if: ${{ inputs.skip_typecheck }}
+      - name: Type check (non-blocking)
         working-directory: ${{ steps.app.outputs.dir }}
-        run: npx tsc --noEmit || true
+        continue-on-error: true
+        run: npm run typecheck
 
       - name: Build
         working-directory: ${{ steps.app.outputs.dir }}
         run: |
-          if [ "${{ inputs.skip_typecheck }}" = "true" ]; then
-            npx vite build
-          else
-            npm run build
-          fi
+          npm run build
           test -f dist/index.html
           ls -la dist
 
