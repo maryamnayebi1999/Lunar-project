@@ -67,7 +67,7 @@ export class FocusAudioEngine {
       void ctx.resume().catch(() => {})
     }
     const master = ctx.createGain()
-    master.gain.value = this.muted ? 0 : 0.9
+    master.gain.value = this.muted ? 0 : 0.95
     master.connect(ctx.destination)
     this.ctx = ctx
     this.master = master
@@ -259,18 +259,25 @@ export class FocusAudioEngine {
   setVolume(id: AmbTrackId, vol: number) {
     const v = Math.max(0, Math.min(1, vol))
     this.volumes[id] = v
-    if (v > 0) this.ensure()
+    this.ensure()
+    if (this.ctx && this.ctx.state === 'suspended') {
+      void this.ctx.resume().catch(() => {})
+    }
     const g = this.gains[id]
     if (g && this.ctx) {
-      const scale = id === 'rain' ? 0.85 : id === 'lofi' ? 0.65 : id === 'purr' ? 0.6 : id === 'cafe' ? 0.75 : 0.9
-      g.gain.setTargetAtTime(v * scale, this.ctx.currentTime, 0.08)
+      const scale = id === 'rain' ? 0.95 : id === 'lofi' ? 0.85 : id === 'purr' ? 0.75 : id === 'cafe' ? 0.85 : 0.95
+      g.gain.setTargetAtTime(v * scale, this.ctx.currentTime, 0.05)
     }
   }
 
   setMuted(m: boolean) {
     this.muted = m
+    this.ensure()
+    if (this.ctx && this.ctx.state === 'suspended') {
+      void this.ctx.resume().catch(() => {})
+    }
     if (this.master && this.ctx) {
-      this.master.gain.setTargetAtTime(m ? 0 : 0.9, this.ctx.currentTime, 0.08)
+      this.master.gain.setTargetAtTime(m ? 0 : 0.95, this.ctx.currentTime, 0.05)
     }
   }
 
