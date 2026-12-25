@@ -8,17 +8,24 @@ import { blip } from '../sound'
 import ProductArt from '../ProductArt'
 import ProductFx, { kindOf } from './ProductFx'
 import { SkinDiary, FavTab, Inspo, Wish, Expiry, MaskTimer, Reorder, rbOf } from './BeautyExtra'
+import { ROYA_PROFILE, AESTHETIC_LIBRARY } from '../profile'
 
 type AiSource = { url: string; title: string }
 type AiProduct = { name: string; brand: string; cat: string; skin: string; actives: string; howto: string }
 type BeautyAiMode = 'product' | 'routine_check' | 'medical_qa'
 
-const SKIN_TYPES = ['خشک', 'چرب', 'مختلط', 'حساس', 'نرمال', 'مستعد آکنه']
+const SKIN_TYPES = ['چرب (کومدون، منافذ و لک)', 'مختلط', 'چرب', 'مستعد آکنه', 'حساس', 'خشک', 'نرمال']
+const HAIR_STEPS = [
+  'شست‌وشوی متعادل پوست سر چرب (فقط ریشه)',
+  'ماسک/نرم‌کنندهٔ ترمیم‌کننده فقط روی ساقهٔ دکلره',
+  'سرم محافظ حرارتی و آبرسان ساقه',
+  'عدم کشیدن مو با کش سفت و خشک‌کردن ملایم',
+]
 const MED_CHIPS = [
-  'آیا رتینول و ویتامین C همزمان استفاده شوند؟',
-  'بهترین ترتیب روتین پوست مختلط شب',
-  'تفاوت نیاسینامید و سالیسیلیک اسید برای جوش',
-  'ضدآفتاب مناسب پوست چرب بدون رد سفیدی',
+  'ترتیب صحیح رتینول، آداپالین و گلیکولیک اسید بدون تحریک',
+  'کاهش لک جای جوش (PIH) با ترانکسامیک اسید و نیاسینامید',
+  'مراقبت از موهای دکلره و آسیب‌دیده با پوست سر چرب',
+  'انتخاب ژل و پروتکل ایمنی تزریق فیلر در نواحی پرخطر',
 ]
 
 export default function Beauty({ sub }: { sub: string }) {
@@ -37,7 +44,8 @@ export default function Beauty({ sub }: { sub: string }) {
   // AI Skin & Beauty state
   const [aiMode, setAiMode] = useState<BeautyAiMode>('product')
   const [aiQuery, setAiQuery] = useState('')
-  const [aiSkin, setAiSkin] = useState('مختلط')
+  const [aiSkin, setAiSkin] = useState('چرب (کومدون، منافذ و لک)')
+  const [openAes, setOpenAes] = useState<string>(AESTHETIC_LIBRARY[0].id)
   const [aiBusy, setAiBusy] = useState(false)
   const [aiErr, setAiErr] = useState('')
   const [aiAns, setAiAns] = useState('')
@@ -358,6 +366,8 @@ export default function Beauty({ sub }: { sub: string }) {
         items={[
           ['products', 'محصولات'],
           ['ai', '✨ AI پوست و پزشکی'],
+          ['hair', '💇‍♀️ مراقبت مو'],
+          ['academy', '💉 کتابخانه زیبایی'],
           ['add', 'افزودن'],
           ['am', 'روتین صبح'],
           ['pm', 'روتین شب'],
@@ -438,8 +448,8 @@ export default function Beauty({ sub }: { sub: string }) {
                 onChange={(e) => setAiQuery(e.target.value)}
                 placeholder={
                   aiMode === 'product'
-                    ? 'نام کامل و برند محصول (مثلاً The Ordinary Niacinamide 10% یا ضدآفتاب لاروش پوزای)…'
-                    : 'پرسش پوستی، مو، زیبایی یا پزشکی خودت را بنویس…'
+                    ? 'نام کامل و برند محصول (مثلاً ضدآفتاب بیوتی آو جوسان، مرطوب‌کننده PDRN مدیکیوب)…'
+                    : 'پرسش پوستی، مو، زیبایی یا پزشکی تزریق خودت را بنویس…'
                 }
                 enterKeyHint="search"
               />
@@ -583,7 +593,138 @@ export default function Beauty({ sub }: { sub: string }) {
         </div>
       )}
 
-      {tab === 'skin' && <SkinDiary />}
+      {tab === 'hair' && (
+        <div className="b-hair">
+          <div className="card">
+            <h3>💇‍♀️ پروفایل و مراقبت موی رویا</h3>
+            <p className="muted">{ROYA_PROFILE.hairSummary}</p>
+            <div className="chips">
+              {ROYA_PROFILE.hairCareFocus.map((tip) => (
+                <span key={tip} className="chip in">✦ {tip}</span>
+              ))}
+            </div>
+          </div>
+          <div className="card">
+            <div className="row" style={{ justifyContent: 'space-between' }}>
+              <h3>🫧 چک‌لیست شست‌وشو و ترمیم امروز</h3>
+              <button
+                type="button"
+                className={s.dayNotes['hairwash:' + d] === '1' ? 'on' : ''}
+                onClick={() =>
+                  set((x) => ({
+                    ...x,
+                    dayNotes: { ...x.dayNotes, ['hairwash:' + d]: x.dayNotes['hairwash:' + d] === '1' ? '0' : '1' },
+                  }))
+                }
+              >
+                {s.dayNotes['hairwash:' + d] === '1' ? '✓ امروز حمام / شست‌وشو ثبت شد' : '🚿 ثبت شست‌وشوی امروز'}
+              </button>
+            </div>
+            {HAIR_STEPS.map((st, idx) => {
+              const key = 'hair:' + d + ':' + idx
+              const on = s.dayNotes[key] === '1'
+              return (
+                <div className={'item' + (on ? ' done' : '')} key={st}>
+                  <TickBox
+                    on={on}
+                    onToggle={() =>
+                      set((x) => ({ ...x, dayNotes: { ...x.dayNotes, [key]: on ? '0' : '1' } }))
+                    }
+                    size={28}
+                  />
+                  <span style={{ flex: 1 }}>{st}</span>
+                </div>
+              )
+            })}
+            <textarea
+              rows={3}
+              placeholder="یادداشت محصولات مو، میزان ریزش یا نتیجه آزمایش (فریتین، تیروئید و…)"
+              value={s.dayNotes['hairnote'] || ''}
+              onChange={(e) => set((x) => ({ ...x, dayNotes: { ...x.dayNotes, hairnote: e.target.value } }))}
+            />
+          </div>
+        </div>
+      )}
+
+      {tab === 'academy' && (
+        <div className="b-aes">
+          <div className="card b-aes-hero">
+            <small className="art-hero-eyebrow">✦ DARK ACADEMIA MEDICAL LIBRARY</small>
+            <h3>💉 {ROYA_PROFILE.aestheticProjectTitle}</h3>
+            <p className="muted">
+              مرجع بالینی، پروتکل‌های آناتومیک، مدیریت عوارض، مشاوره و اقتصاد کلینیک بر پایهٔ آموزش‌های بوتاکس، فیلر، مزوتراپی، مزوژل و PRP.
+            </p>
+            <small className="muted">
+              پیشرفت مطالعه‌شده: {fa(AESTHETIC_LIBRARY.filter((m) => s.dayNotes['aesdone:' + m.id] === '1').length)} / {fa(AESTHETIC_LIBRARY.length)} مبحث
+            </small>
+          </div>
+          <div className="b-aes-grid">
+            {AESTHETIC_LIBRARY.map((m) => {
+              const done = s.dayNotes['aesdone:' + m.id] === '1'
+              const expanded = openAes === m.id
+              return (
+                <div className={'card b-aes-card' + (done ? ' ok' : '')} key={m.id}>
+                  <div className="row" style={{ justifyContent: 'space-between', alignItems: 'flex-start' }}>
+                    <button
+                      type="button"
+                      className="b-aes-head"
+                      onClick={() => setOpenAes(expanded ? '' : m.id)}
+                    >
+                      <b>{m.title}</b>
+                      <small className="muted">{m.en}</small>
+                    </button>
+                    <button
+                      type="button"
+                      className={'mini' + (done ? ' on' : '')}
+                      onClick={() =>
+                        set((x) => ({
+                          ...x,
+                          dayNotes: { ...x.dayNotes, ['aesdone:' + m.id]: done ? '0' : '1' },
+                        }))
+                      }
+                    >
+                      {done ? '✅ مرور شد' : '📖 علامت مرور'}
+                    </button>
+                  </div>
+                  <p style={{ margin: '6px 0' }}>{m.focus}</p>
+                  {expanded && (
+                    <div className="b-aes-body">
+                      <ul>
+                        {m.pearls.map((pr) => (
+                          <li key={pr}>{pr}</li>
+                        ))}
+                      </ul>
+                      <textarea
+                        rows={3}
+                        placeholder="نکات بالینی، رئولوژی برندها، دوز/پروتکل شخصی یا رفرنس‌های این مبحث…"
+                        value={s.dayNotes['aes:' + m.id] || ''}
+                        onChange={(e) =>
+                          set((x) => ({ ...x, dayNotes: { ...x.dayNotes, ['aes:' + m.id]: e.target.value } }))
+                        }
+                      />
+                    </div>
+                  )}
+                </div>
+              )
+            })}
+          </div>
+        </div>
+      )}
+
+      {tab === 'skin' && (
+        <>
+          <div className="card">
+            <h3>🫧 پروفایل پوستی رویا</h3>
+            <p>{ROYA_PROFILE.skinSummary}</p>
+            <div className="chips">
+              {ROYA_PROFILE.skinRules.map((r) => (
+                <span key={r} className="chip in">✦ {r}</span>
+              ))}
+            </div>
+          </div>
+          <SkinDiary />
+        </>
+      )}
       {tab === 'fav' && (
         <FavTab
           open={(id) => {

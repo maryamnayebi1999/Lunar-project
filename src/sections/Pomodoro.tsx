@@ -4,7 +4,7 @@ import { useS, uid } from '../store'
 import { todayIso, fa } from '../jalali'
 import { Ring, confetti, pj } from '../ui'
 import { blip } from '../sound'
-import { play, pause, isPlaying } from '../music'
+import { usePlayer, toggle as toggleMusic } from '../music'
 import Ink from '../Ink'
 import React from 'react'
 type Phase='f'|'s'|'l'
@@ -19,7 +19,7 @@ export default function Pomodoro(){
   const{s,set}=useS();const cfg:Cfg={...DEF,...pj<Partial<Cfg>>(s.dayNotes['pomo'],{})}
   const dur=(p:Phase)=>(p==='f'?cfg.f:p==='s'?cfg.s:cfg.l)*60
   const[p,setP]=useState<P>(()=>{try{const r=JSON.parse(localStorage.getItem(KEY)||'');if(r&&r.phase)return r.day===todayIso()?r:{...r,n:0,day:todayIso()}}catch{}return{phase:'f',endAt:null,left:DEF.f*60,n:0,day:todayIso(),task:''}})
-  const[,tick]=useState(0);const[pk,setPk]=useState(0);const[padOpen,setPadOpen]=useState(typeof window!=='undefined'&&window.innerWidth>=900);const si=+(s.dayNotes['fscene']||'0')%SC.length;const sc=SC[si];const[full,setFull]=useState(false);const[music,setMusic]=useState(isPlaying());const lock=useRef<any>(null)
+  const[,tick]=useState(0);const[pk,setPk]=useState(0);const[padOpen,setPadOpen]=useState(typeof window!=='undefined'&&window.innerWidth>=900);const si=+(s.dayNotes['fscene']||'0')%SC.length;const sc=SC[si];const[full,setFull]=useState(false);const musicP=usePlayer();const lock=useRef<any>(null)
   useEffect(()=>{try{localStorage.setItem(KEY,JSON.stringify(p))}catch{}},[p])
   const remaining=p.endAt?Math.max(0,Math.ceil((p.endAt-Date.now())/1000)):p.left
   const running=p.endAt!==null
@@ -44,7 +44,7 @@ export default function Pomodoro(){
   const total=dur(p.phase);const inCycle=p.n%cfg.every
   const enter=async()=>{setFull(true);try{await document.documentElement.requestFullscreen?.()}catch{}}
   const exit=()=>{setFull(false);try{if(document.fullscreenElement)document.exitFullscreen()}catch{}}
-  const mus=async()=>{if(isPlaying()){pause();setMusic(false)}else setMusic(await play())}
+  const mus=async()=>{await toggleMusic()}
   const dots=<div className="pdots">{Array.from({length:cfg.every},(_,i)=><i key={i} className={i<inCycle?'on':''}/>)}</div>
   const controls=<div className="row pctl"><button className="pbig" onClick={toggle}>{running?'⏸ توقف':'▶ شروع'}</button><button onClick={skip}>⏭ رد کردن</button><button onClick={reset}>↺</button></div>
   const pad=<div className="card padbox"><h3>📝 یادداشت جلسه</h3><textarea placeholder="هرچه در این جلسه یاد می‌گیری یا یادت می‌آید…" value={s.dayNotes['ppad']||''} onChange={e=>set(x=>({...x,dayNotes:{...x.dayNotes,ppad:e.target.value}}))}/>
@@ -76,7 +76,7 @@ export default function Pomodoro(){
             <circle cx={150} cy={150} r={130} fill="none" stroke="url(#fg)" strokeWidth={10} strokeLinecap="round" strokeDasharray={`${C*frac} ${C}`} transform="rotate(-90 150 150)" style={{transition:'stroke-dasharray .4s linear'}}/></svg>
           <div className="fcore"><div className="fm-time">{mm}</div><small>{p.phase==='f'?'در تمرکز':'در استراحت'}</small></div></div>
         <div className="fmoons">{Array.from({length:cfg.every},(_,i)=><span key={i} className={i<inCycle?'on':''}>{i<inCycle?'🌕':i===inCycle&&p.phase==='f'?'🌗':'🌑'}</span>)}</div>
-        <div className="row pctl"><button className="fbtn" onClick={skip}>⏭</button><button className="fbtn main" onClick={toggle}>{running?'⏸':'▶'}</button><button className="fbtn" onClick={mus}>{music?'🔇':'🎵'}</button></div>
+        <div className="row pctl"><button className="fbtn" onClick={skip}>⏭</button><button className="fbtn main" onClick={toggle}>{running?'⏸':'▶'}</button><button className="fbtn" onClick={()=>{void mus()}}>{musicP.playing?'🔇':'🎵'}</button></div>
         <small className="fq">{p.phase==='f'?FQ[p.n%FQ.length]:'بلند شو، آب بخور، چشم‌ها را استراحت بده 💧'}</small></div>
       {padOpen&&<div className="fpad">{pad}</div>}</div>}
   </div>}

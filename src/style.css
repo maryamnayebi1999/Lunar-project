@@ -5212,3 +5212,332 @@ html[data-mode="light"] .hhub-add input {
   color: #2f1a55;
 }
 
+/* HomeHub Quick Music Pill & Master Profile Banner */
+.hhub-music {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 9px;
+  border-radius: 15px;
+  background: linear-gradient(145deg, rgba(168, 120, 255, 0.16), rgba(255, 146, 206, 0.1));
+  border: 1px solid rgba(212, 174, 255, 0.34);
+}
+
+.hhub-mplay,
+.hhub-mnext {
+  margin: 0 !important;
+  flex: none;
+  width: 30px;
+  height: 30px;
+  min-width: 0 !important;
+  min-height: 0 !important;
+  padding: 0 !important;
+  border-radius: 10px !important;
+  border: 1px solid rgba(255, 232, 185, 0.28) !important;
+  background: rgba(255, 255, 255, 0.1) !important;
+  color: #fff;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 0.85rem;
+  cursor: pointer;
+}
+
+.hhub-mplay.on {
+  background: linear-gradient(135deg, #b884ff, #ff8ac8) !important;
+  border-color: #ffe8b8 !important;
+  box-shadow: 0 0 14px rgba(255, 152, 214, 0.45);
+}
+
+.hhub-minfo {
+  margin: 0 !important;
+  padding: 0 !important;
+  min-height: 0 !important;
+  background: none !important;
+  border: 0 !important;
+  flex: 1;
+  min-width: 0;
+  text-align: right;
+  color: inherit;
+  cursor: pointer;
+}
+
+.hhub-minfo b,
+.hhub-minfo small {
+  display: block;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.hhub-minfo b {
+  font-size: 0.76rem;
+}
+
+.hhub-minfo small {
+  font-size: 0.62rem;
+  opacity: 0.74;
+}
+
+.hhub-prof-cta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 14px;
+  background: linear-gradient(145deg, rgba(132, 224, 188, 0.16), rgba(140, 110, 235, 0.14));
+  border: 1px solid rgba(154, 240, 204, 0.42);
+}
+
+.hhub-prof-cta div {
+  flex: 1;
+  min-width: 0;
+}
+
+.hhub-prof-cta b {
+  display: block;
+  font-size: 0.74rem;
+  color: #e9fff5;
+}
+
+.hhub-prof-cta small {
+  display: block;
+  font-size: 0.62rem;
+  opacity: 0.78;
+}
+
+.hhub-prof-cta button {
+  margin: 0 !important;
+  padding: 6px 11px !important;
+  min-height: 0 !important;
+  border-radius: 10px !important;
+  border: 0 !important;
+  background: linear-gradient(135deg, #7ef0c4, #84a6ff) !important;
+  color: #161838;
+  font-weight: 800;
+  font-size: 0.72rem;
+  cursor: pointer;
+}
+
+.hhub-prof-ok {
+  padding: 6px 10px;
+  border-radius: 11px;
+  background: rgba(126, 240, 196, 0.16);
+  border: 1px solid rgba(126, 240, 196, 0.4);
+  font-size: 0.7rem;
+  color: #d6ffed;
+}
+
+html[data-mode="light"] .hhub-prof-cta b {
+  color: #1c5842;
+}
+
+html[data-mode="light"] .hhub-mplay,
+html[data-mode="light"] .hhub-mnext {
+  color: #2f1a55;
+  background: rgba(120, 80, 190, 0.12) !important;
+}
+
+/* Dark Academia Aesthetic Injection Library & Haircare */
+.b-aes-hero {
+  background: radial-gradient(circle at 85% 15%, rgba(255, 214, 152, 0.14), transparent 55%),
+    linear-gradient(155deg, #1b0e32, #100720);
+  border-color: rgba(255, 224, 168, 0.36);
+}
+
+.b-aes-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+  gap: 10px;
+}
+
+.b-aes-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  border-color: rgba(255, 224, 168, 0.24);
+}
+
+.b-aes-card.ok {
+  border-color: rgba(143, 214, 180, 0.55);
+}
+
+.b-aes-head {
+  margin: 0 !important;
+  padding: 0 !important;
+  border: 0 !important;
+  background: none !important;
+  text-align: right;
+  color: inherit;
+  flex: 1;
+  cursor: pointer;
+}
+
+.b-aes-head b,
+.b-aes-head small {
+  display: block;
+}
+
+.b-aes-body {
+  margin-top: 4px;
+  padding-top: 8px;
+  border-top: 1px dashed rgba(255, 224, 168, 0.25);
+}
+
+.b-aes-body ul {
+  margin: 0 0 8px;
+  padding-right: 18px;
+  font-size: 0.8rem;
+  opacity: 0.9;
+}
+
+html[data-mode="light"] .b-aes-hero {
+  background: linear-gradient(155deg, #f6efff, #efe4ff);
+  border-color: rgba(140, 96, 206, 0.32);
+}
+
+.dkico.on {
+  box-shadow: 0 0 18px rgba(255, 168, 226, 0.65), inset 0 0 10px rgba(255, 232, 185, 0.35);
+  border-color: rgba(255, 232, 185, 0.72) !important;
+}
+
+/* =========================================================
+   CONTRAST & OVERLAP POLISH (LIGHT/DARK + IN-ROOM LAYOUT)
+   ========================================================= */
+.dockw .dock,
+.dockw .dock button {
+  color: #f4eaff !important;
+}
+
+.mplay {
+  color: #f8f2ff !important;
+  z-index: 8;
+}
+
+.mplay .mtx b {
+  color: #ffffff;
+}
+
+.mplay .mtx small {
+  color: #e6d6ff;
+  opacity: 0.88;
+}
+
+.toast {
+  color: #fff6e8 !important;
+}
+
+.art-hero,
+.art-hero svg text,
+.uni-hero-ring small {
+  color: #f8f2ff;
+  fill: #fff6e8 !important;
+}
+
+.toasts {
+  top: max(14px, env(safe-area-inset-top));
+  left: max(14px, env(safe-area-inset-left));
+  right: auto;
+  align-items: flex-start;
+  max-width: min(340px, calc(100vw - 28px));
+  pointer-events: none;
+}
+
+.toasts .toast {
+  pointer-events: auto;
+}
+
+.app[data-inroom="1"] .mplay {
+  top: max(14px, env(safe-area-inset-top));
+  right: max(14px, env(safe-area-inset-right));
+  bottom: auto !important;
+  left: auto;
+  margin: 0;
+  width: min(300px, 34vw);
+}
+
+html[data-mode="light"] .b-aes-hero .art-hero-eyebrow {
+  color: #7438b4;
+}
+
+html[data-mode="light"] .hhub-icbtn,
+html[data-mode="light"] .hhub-wbtns button {
+  color: #2f1a55;
+  background: rgba(120, 80, 190, 0.14) !important;
+  border-color: rgba(120, 80, 190, 0.24) !important;
+}
+
+html[data-mode="light"] .hhub-breath-btn {
+  color: #14533c;
+  background: rgba(74, 196, 152, 0.2) !important;
+  border-color: rgba(46, 168, 120, 0.42) !important;
+}
+
+html[data-mode="light"] .hhub-room {
+  color: #2f1a55;
+  background: linear-gradient(150deg, color-mix(in srgb, var(--rc, #9a74d6) 16%, rgba(255, 255, 255, 0.95)), rgba(246, 240, 255, 0.92)) !important;
+  border-color: color-mix(in srgb, var(--rc, #9a74d6) 34%, rgba(140, 96, 206, 0.24)) !important;
+}
+
+html[data-mode="light"] .hhub-room .hhub-rtxt small {
+  opacity: 0.78;
+}
+
+html[data-mode="light"] .hhub-lh button {
+  color: #6b3fa0;
+}
+
+html[data-mode="light"] .hhub-task {
+  background: rgba(120, 80, 190, 0.08) !important;
+  border-color: rgba(120, 80, 190, 0.18) !important;
+}
+
+html[data-mode="light"] .hhub-hab button:not(.on) {
+  background: rgba(120, 80, 190, 0.08) !important;
+  border-color: rgba(120, 80, 190, 0.2) !important;
+}
+
+html[data-mode="light"] .hhub-prof-ok {
+  color: #14533c;
+  background: rgba(82, 212, 162, 0.2);
+  border-color: rgba(46, 168, 120, 0.42);
+}
+
+html[data-mode="light"] .rnav-pill.on,
+html[data-mode="light"] .rtray-btn.on {
+  color: #fff6e8;
+}
+
+html[data-mode="light"] .rtray-btn:not(.on) {
+  background: rgba(130, 90, 200, 0.08) !important;
+  border-color: rgba(130, 90, 200, 0.2) !important;
+  color: #2f1a55;
+}
+
+@media (max-width: 1180px) {
+  .app[data-inroom="1"] .mplay,
+  .app[data-inroom="1"] .toasts {
+    top: 62px;
+  }
+}
+
+@media (max-width: 640px) {
+  .hhub {
+    max-height: calc(100dvh - 172px);
+  }
+  .toasts {
+    top: auto;
+    bottom: calc(max(12px, env(safe-area-inset-bottom)) + 128px);
+    left: 10px;
+    right: 10px;
+    max-width: none;
+    align-items: center;
+  }
+  .app[data-inroom="1"] .mplay {
+    top: 62px;
+    bottom: auto !important;
+    left: 10px;
+    right: 10px;
+    width: auto;
+  }
+}

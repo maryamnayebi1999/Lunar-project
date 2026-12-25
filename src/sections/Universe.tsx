@@ -3,7 +3,8 @@ import { useS, uid, Tabs, occurs, isDoneOn, Task, LifeGoal, Pipe, Refl } from '.
 import { Ring } from '../ui'
 import { TickBox } from '../Tickables'
 import { blip } from '../sound'
-import { AREAS, catOf, STATUS, STATUS_ORDER, HZ, STAGES, DOCS, SEED_GOALS, SEED_HABITS, SEED_PRODUCTS, LEARN, LSTATE, LNAME, SEED_LISTS, SEED_ROUTINES, LUMI_URL } from '../profile'
+import { AREAS, catOf, STATUS, STATUS_ORDER, HZ, STAGES, DOCS, LEARN, LSTATE, LNAME, SEED_ROUTINES, LUMI_URL, ROYA_PROFILE } from '../profile'
+import { applyMasterProfile } from '../profileApply'
 import { todayIso, dnOfIso, isoOf, fa, faDate } from '../jalali'
 type Props={go:(s:string,sub?:string)=>void;opn:(s:string)=>void}
 const EMPTY_R:Refl={w:['','',''],o:'',t:''}
@@ -34,11 +35,11 @@ export default function Universe({go,opn}:Props){
   const quiet=act.filter(x=>x.n===0&&x.g>0).sort((p,q)=>q.g-p.g)
   const addStep=(areaId:string,title:string)=>{const a=AREAS.find(q=>q.id===areaId)!;set(x=>({...x,tasks:[...x.tasks,{id:uid(),title:'قدم کوچک: '+title,cat:catOf(a),date:today,mins:25,prio:2,done:false,repeat:'none'}]}))}
   const openArea=(to:string)=>{const[k,a,b]=to.split(':');if(k==='tab')setTab(a);else if(k==='go')go(a,b);else opn(a)}
-  const apply=()=>{if(!confirm('پروفایل رویا اعمال شود؟ فقط مواردِ تکراری‌نبودنِ هدف‌ها، عادت‌ها و محصولات اضافه می‌شود و چیزی حذف یا بازنویسی نمی‌شود.'))return
-    set(x=>{const has=new Set(x.life.goals.map(g=>g.title));const hn=new Set(x.habits.map(h=>h.name));const pn=new Set(x.products.map(p=>p.name));const ln=new Set(x.lists.map(l=>l.title))
-      return{...x,lists:[...x.lists,...SEED_LISTS.filter(l=>!ln.has(l.title)).map(l=>({id:uid(),title:l.title,emoji:l.emoji,items:l.items.map(t=>({id:uid(),text:t,done:false}))}))],life:{...x.life,name:x.life.name||'رویا',applied:true,goals:[...x.life.goals,...SEED_GOALS.filter(g=>!has.has(g.title)).map(g=>({...g,id:uid()} as LifeGoal))]},
-        habits:[...x.habits,...SEED_HABITS.filter(h=>!hn.has(h.name)).map(h=>({id:uid(),name:h.name,emoji:h.emoji,target:h.target,days:[]}))],
-        products:[...x.products,...SEED_PRODUCTS.filter(p=>!pn.has(p.name)).map(p=>({id:uid(),brand:'',skin:'',howto:'',fav:false,...p}))]}})}
+  const[applyMsg,setApplyMsg]=useState('')
+  const apply=()=>{
+    set(x=>{const{next,summary}=applyMasterProfile(x,uid);setApplyMsg(`✓ پروفایل اعمال شد (+${fa(summary.addedGoals)} هدف، +${fa(summary.addedHabits)} عادت، +${fa(summary.addedProducts)} محصول، +${fa(summary.addedLists)} فهرست)`);return next})
+    blipOk()
+  }
   const upG=(id:string,p:Partial<LifeGoal>)=>set(x=>({...x,life:{...x.life,goals:x.life.goals.map(g=>g.id===id?{...g,...p}:g)}}))
   const cyc=(st:string)=>STATUS_ORDER[(STATUS_ORDER.indexOf(st)+1)%STATUS_ORDER.length] as LifeGoal['status']
   const R=L.refl[today]||EMPTY_R
@@ -67,7 +68,10 @@ export default function Universe({go,opn}:Props){
     </div>
     <Tabs v={tab} on={setTab} items={[['dash','🪐 جهان من'],['goals','🎯 اهداف'],['pipe','🎓 PhD و مهاجرت'],['research','🔬 پژوهش'],['learn','📚 یادگیری'],['refl','🌙 پروژه ۱۸۰'],['profile','👤 پروفایل']]}/>
     {tab==='dash'&&<div>
-      {!L.applied&&<div className="ucard glow"><b>پروفایل رویا هنوز اعمال نشده</b><p className="muted">اهداف، عادت‌ها و محصولات پوستیِ پروفایلت را بدون پاک‌کردن چیزی به برنامه اضافه می‌کنم.</p><button onClick={apply}>🪐 اعمال پروفایل من</button></div>}
+      {!L.applied&&<div className="ucard glow"><b>پروفایل شخصی {ROYA_PROFILE.preferredName} آماده است</b><p className="muted">اهداف پزشکی، PhD ۲۰۲۸، عادت‌ها، برنامهٔ ۳ وعده‌ای و ۱۱ محصول پوستی‌ات را بدون حذف یا بازنویسی داده‌ها اضافه می‌کنم.</p><button onClick={apply}>🪐 اعمال پروفایل من</button></div>}
+      {applyMsg&&<div className="unote">{applyMsg}</div>}
+      {L.goals.some(g=>g.status==='unconfirmed')&&<div className="ucard"><h3>❓ موارد نیازمند تأیید (تاریخی / متغیر)</h3><small className="muted">این موارد از برنامه‌ریزی قبلی بوده‌اند و بدون تأیید تو قطعی فرض نمی‌شوند:</small>
+        {L.goals.filter(g=>g.status==='unconfirmed').map(g=><div className="ugoal" key={g.id}><div className="ugrow"><span className="ugt">{g.title}</span><button onClick={()=>upG(g.id,{status:'current'})}>✅ تأیید</button><button onClick={()=>upG(g.id,{status:'paused'})}>⏸ بایگانی</button></div>{g.note&&<small className="unc">{g.note}</small>}</div>)}</div>}
       <div className="ucard"><h3>✨ قدم بعدی</h3><p>{sug}</p>{!todays[0]&&quiet[0]&&<button onClick={()=>{const g=L.goals.find(q=>q.area===quiet[0].a.id&&q.status==='current');addStep(quiet[0].a.id,g?g.title:quiet[0].a.n)}}>➕ ۲۵ دقیقه امروز برنامه‌ریزی کن</button>}</div>
       <div className="ucard"><h3>🎯 اولویت‌های امروز <small className="muted">(حداکثر ۳)</small></h3>
         {todays.length===0&&<p className="muted">همه چیز انجام شد یا امروز کاری ثبت نشده 🌿</p>}
@@ -120,11 +124,19 @@ export default function Universe({go,opn}:Props){
       <h4>پایبندی به عادت‌ها</h4><div className="row" style={{justifyContent:'center'}}><Ring value={hpct} max={100} label={fa(hpct)+'٪ امروز'} color="#8fd6b4"/></div>
       <h4>توصیهٔ فردا</h4><input placeholder={sug} value={R.t} onChange={e=>upR({t:e.target.value})}/><button onClick={()=>upR({t:sug})}>✨ پیشنهاد خودکار</button>
       <h4>روزهای اخیر</h4>{Object.entries(L.refl).sort((a,b)=>b[0].localeCompare(a[0])).slice(0,7).map(([d,r])=><div className="urow" key={d}><small className="muted">{faDate(d)}</small><span>{r.w.filter(Boolean).join('، ')||'—'}</span></div>)}</div>}
-    {tab==='profile'&&<div className="ucard"><h3>👤 پروفایل</h3><label>نام<input value={L.name} onChange={e=>set(x=>({...x,life:{...x.life,name:e.target.value}}))}/></label>
+    {tab==='profile'&&<div className="ucard"><h3>👤 پروفایل جامع {ROYA_PROFILE.preferredName}</h3><label>نام<input value={L.name} onChange={e=>set(x=>({...x,life:{...x.life,name:e.target.value}}))}/></label>
+      <div className="unote">
+        <div><b>🩺 پیشینه:</b> {ROYA_PROFILE.education}</div>
+        <div><b>🎓 هدف کلیدی ۲۰۲۸:</b> {ROYA_PROFILE.phdTarget}</div>
+        <div><b>💉 پروژه زیبایی:</b> {ROYA_PROFILE.aestheticProjectTitle}</div>
+        <div><b>💻 سخت‌افزار و ابزارها:</b> {ROYA_PROFILE.hardwareNote}</div>
+        <div><b>🍽 ریتم تغذیه:</b> {ROYA_PROFILE.mealSummary}</div>
+      </div>
       <p className="muted">پروفایل اهداف، عادت‌ها و محصولات پوستی‌ات را بدون حذف یا بازنویسی داده‌های قبلی اضافه می‌کند. هرچه قدیمی یا نامطمئن بود «نیاز به تأیید» می‌ماند و فعال فرض نمی‌شود.</p>
       <button onClick={apply}>{L.applied?'🔁 افزودن موارد جاافتاده':'🪐 اعمال پروفایل'}</button>
+      {applyMsg&&<div className="unote">{applyMsg}</div>}
       <h4>روتین‌های پیشنهادی (فقط با لمس خودت اضافه می‌شوند)</h4>
       {SEED_ROUTINES.map(r=>{const A=AREAS.find(a=>a.id===r.area)!;const has=s.tasks.some(k=>k.title===r.title&&k.repeat===r.repeat);return <div className="urow" key={r.title}><span style={{flex:1}}>{A.ic} {r.title} <small className="muted">· {fa(r.start)} · {fa(r.mins)} دقیقه · {r.repeat==='daily'?'روزانه':'هفتگی'}</small></span><button disabled={has} onClick={()=>set(x=>({...x,tasks:[...x.tasks,{id:uid(),title:r.title,cat:catOf(A),date:today,mins:r.mins,prio:2,done:false,start:r.start,end:String(Math.floor((+r.start.slice(0,2)*60+ +r.start.slice(3)+r.mins)/60)).padStart(2,'0')+':'+String((+r.start.slice(3)+r.mins)%60).padStart(2,'0'),repeat:r.repeat}]}))}>{has?'✓ اضافه شده':'➕ افزودن'}</button></div>})}
-      <h4>پروژه‌ها</h4><a className="ulink" href={LUMI_URL} target="_blank" rel="noopener noreferrer">🌌 LUMI Academy ↗</a>
+      <h4>پروژه‌های نرم‌افزاری (مجزا روی گیت‌هاب)</h4><a className="ulink" href={LUMI_URL} target="_blank" rel="noopener noreferrer">🌌 LUMI Academy ↗</a>
       <small className="muted">{fa(L.goals.length)} هدف · {fa(s.habits.length)} عادت · {fa(s.products.length)} محصول · {fa(s.lists.length)} فهرست</small></div>}
   </div>}

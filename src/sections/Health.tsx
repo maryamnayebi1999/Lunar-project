@@ -4,7 +4,8 @@ import Gauge from '../Gauge'
 import { useS, uid, Tabs, Med } from '../store'
 import { todayIso, fa, faDate, dnOfIso, isoOf, weekdayIdx, WEEKDAYS } from '../jalali'
 import { Ring, Stat, Stats, Empty, num, okDate, confetti } from '../ui'
-const WT:[string,string][]=[['🏃','دویدن'],['🚶','پیاده‌روی'],['🧘','یوگا'],['🏋️','وزنه'],['🚴','دوچرخه'],['🏊','شنا'],['💃','رقص'],['⚽','ورزش دیگر']]
+import { ROYA_PROFILE } from '../profile'
+const WT:[string,string][]=[['🧘','یوگا'],['🏋️','تمرین قدرتی در خانه'],['🚶','پیاده‌روی'],['🤸‍♀️','کشش و ریکاوری'],['🏃','دویدن'],['🚴','دوچرخه'],['💃','رقص'],['⚽','ورزش دیگر']]
 export default function Health(){
   const{s,set}=useS();const today=todayIso();const t0=dnOfIso(today);const[tab,setTab]=useState('weight')
   const[bd,setBd]=useState({waist:80,hip:100,arm:30,thigh:55});const[kg,setKg]=useState('');const[wd,setWd]=useState(today);const[wt,setWt]=useState(WT[0][0]+' '+WT[0][1]);const[wm,setWm]=useState('30');const[mn,setMn]=useState('');const[md,setMd]=useState('')
@@ -36,7 +37,7 @@ export default function Health(){
     {tab==='body'&&<div>
         <div className="card"><h3>📏 اندازه‌های بدن (سانتی‌متر)</h3><div className="gdash"><Gauge sm label="دور کمر" min={50} max={160} step={5} fine={1} value={bd.waist} onChange={v=>setBd({...bd,waist:v})}/><Gauge sm label="دور باسن" min={60} max={170} step={5} fine={1} value={bd.hip} onChange={v=>setBd({...bd,hip:v})}/><Gauge sm label="دور بازو" min={18} max={60} step={2} fine={1} value={bd.arm} onChange={v=>setBd({...bd,arm:v})}/><Gauge sm label="دور ران" min={35} max={100} step={5} fine={1} value={bd.thigh} onChange={v=>setBd({...bd,thigh:v})}/></div>
           <button onClick={()=>set(x=>({...x,life:{...x.life,body:[...x.life.body.filter(b=>b.date!==today),{id:uid(),date:today,...bd}]}}))}>ثبت اندازه‌های امروز</button></div>
-        <div className="card"><h3>🎯 هدف وزن</h3><p className="muted">در پروفایل قبلی: قد ۱۶۴ سانتی‌متر، وزن ۸۰ و هدف ۶۶ کیلوگرم. این اعداد قدیمی‌اند و تا تأیید تو فعال فرض نمی‌شوند.</p>
+        <div className="card"><h3>🎯 هدف وزن (قد {fa(ROYA_PROFILE.heightCm)} سانتی‌متر)</h3><p className="muted">{ROYA_PROFILE.weightHistoryNote}</p>
           <p>{goalKg?'هدف فعلی: '+fa(goalKg)+' کیلوگرم':'هدفی ثبت نشده.'}{last?' · آخرین وزن: '+fa(last.kg):''}</p>{!goalKg&&<button onClick={()=>set(x=>({...x,dayNotes:{...x.dayNotes,wgoal:'66'}}))}>✅ هدف ۶۶ کیلوگرم هنوز درست است</button>}</div>
         {s.life.body.length>0&&<div className="card"><h3>تاریخچه</h3>{[...s.life.body].sort((a,b)=>b.date.localeCompare(a.date)).slice(0,8).map((b,i,a)=>{const pv=a[i+1];const dl=(k:'waist'|'hip'|'arm'|'thigh')=>pv?(b[k]-pv[k]>0?'+':'')+fa(b[k]-pv[k]):'';return <div className="item" key={b.id}>{faDate(b.date)} — کمر {fa(b.waist)} {dl('waist')} · باسن {fa(b.hip)} {dl('hip')} · بازو {fa(b.arm)} · ران {fa(b.thigh)}</div>})}</div>}
       </div>}

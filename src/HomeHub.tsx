@@ -4,6 +4,8 @@ import { fa, faDate, todayIso } from './jalali'
 import { State, uid } from './store'
 import { blip } from './sound'
 import { confetti } from './ui'
+import { usePlayer, toggle as toggleMusic, next as nextMusic, BUILT_IN_TRACKS } from './music'
+import { applyMasterProfile } from './profileApply'
 
 const MOOD_LIST = [
   { id: 'happy', icon: '😊', label: 'شاد' },
@@ -53,6 +55,8 @@ export default function HomeHub({
   const [breathOpen, setBreathOpen] = useState(false)
   const [breathPhase, setBreathPhase] = useState(0)
   const [breathSec, setBreathSec] = useState(BREATH_PHASES[0].secs)
+  const [profileNotice, setProfileNotice] = useState('')
+  const musicP = usePlayer()
 
   const today = todayIso()
   const water = +(s.dayNotes['water:' + today] || 0)
@@ -129,6 +133,20 @@ export default function HomeHub({
     }))
     blip(700)
   }
+
+  const applyProfile = () => {
+    set((x) => {
+      const { next, summary } = applyMasterProfile(x, uid)
+      setProfileNotice(
+        `✓ پروفایل رویا اعمال شد: +${fa(summary.addedGoals)} هدف، +${fa(summary.addedHabits)} عادت، +${fa(summary.addedProducts)} محصول`
+      )
+      return next
+    })
+    blip(780)
+    confetti()
+  }
+
+  const curTrack = musicP.cur || BUILT_IN_TRACKS[0]
 
   const roomMeta = (id: string): string => {
     if (id === 'study') return hasJournalToday ? 'ژورنال امروز ✓' : 'آماده برای نوشتن'
@@ -249,6 +267,49 @@ export default function HomeHub({
           ))}
         </div>
 
+        {/* Cross-Section Music Quick Pill */}
+        <div className="hhub-music" role="region" aria-label="موسیقی در حال پخش">
+          <button
+            type="button"
+            className={'hhub-mplay' + (musicP.playing ? ' on' : '')}
+            onClick={() => {
+              void toggleMusic()
+              blip(640)
+            }}
+            aria-label={musicP.playing ? 'توقف موسیقی' : 'پخش موسیقی'}
+          >
+            {musicP.playing ? '⏸' : '▶'}
+          </button>
+          <button type="button" className="hhub-minfo" onClick={() => onOpenSec('player')}>
+            <b>{curTrack.emoji || '🎵'} {curTrack.title}</b>
+            <small>{musicP.playing ? 'در حال پخش · قابل شنیدن در همهٔ بخش‌ها' : 'موسیقی آمادهٔ LUNAR · پخش با یک لمس'}</small>
+          </button>
+          <button
+            type="button"
+            className="hhub-mnext"
+            onClick={() => {
+              nextMusic()
+              blip(680)
+            }}
+            aria-label="آهنگ بعدی"
+            title="آهنگ بعدی"
+          >
+            ⏭
+          </button>
+        </div>
+
+        {/* One-Click Non-Destructive Master Profile Apply Banner */}
+        {!s.life.applied && (
+          <div className="hhub-prof-cta">
+            <div>
+              <b>🪐 پروفایل شخصی رویا آماده است</b>
+              <small>اهداف PhD و پزشکی، روتین‌های پوست و مو و عادت‌ها را بدون حذف داده‌هایت اضافه کن.</small>
+            </div>
+            <button type="button" onClick={applyProfile}>اعمال</button>
+          </div>
+        )}
+        {profileNotice && <div className="hhub-prof-ok">{profileNotice}</div>}
+
         {/* Organized Room Portals Grid */}
         <div className="hhub-rooms">
           {ROOM_CARDS.map((r) => (
@@ -306,19 +367,19 @@ export default function HomeHub({
           </div>
         )}
 
-        {/* Quick Secondary Shortcuts */}
+        {/* Quick Master Profile & Secondary Shortcuts */}
         <div className="hhub-foot">
+          <button type="button" onClick={() => onOpenSec('universe')}>
+            <Ico k="planet" size={18} /> <span>جهان من</span>
+          </button>
+          <button type="button" onClick={() => onGoZone('beauty', 'academy')}>
+            <Ico k="openbook" size={18} /> <span>آکادمی زیبایی</span>
+          </button>
+          <button type="button" onClick={() => onOpenSec('health')}>
+            <Ico k="health" size={18} /> <span>سلامت</span>
+          </button>
           <button type="button" onClick={() => onOpenSec('cinema')}>
             <Ico k="cinema" size={18} /> <span>لونارفلیکس</span>
-          </button>
-          <button type="button" onClick={() => onOpenSec('finance')}>
-            <Ico k="coin" size={18} /> <span>مالی</span>
-          </button>
-          <button type="button" onClick={() => onOpenSec('quest')}>
-            <Ico k="quest" size={18} /> <span>بازی</span>
-          </button>
-          <button type="button" onClick={() => onOpenSec('widgets')}>
-            <Ico k="widgets" size={18} /> <span>ویجت‌ها</span>
           </button>
         </div>
       </aside>

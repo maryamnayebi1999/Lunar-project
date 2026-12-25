@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { useS, uid, Task, occurs, isDoneOn } from '../store'
 import { AREAS, catOf } from '../profile'
+import { buildProfileAiSnapshot } from '../profileApply'
 import { clean, parseWhen, areaOf, moodOf, moonPhase, affirm, parseToman, finCatOf, incCatOf } from '../moonbrain'
 import { advice, monthStats, fmt as fmtT } from '../finlib'
 import { cachedWx, getWx, wxInfo, wxTip, Wx } from '../weather'
@@ -205,6 +206,7 @@ export default function MoonChat({ go, opn, tab }: Nav) {
         balanceToman: ms.inc - ms.exp,
       },
       activeGoals: L.goals.filter((g) => g.status === 'current').slice(0, 6).map((g) => g.title),
+      masterProfile: buildProfileAiSnapshot(s),
       upcomingDeadlines: L.pipe
         .filter((p) => p.deadline && p.deadline >= today)
         .sort((a, b) => a.deadline.localeCompare(b.deadline))
@@ -971,6 +973,7 @@ export function ImportTab() {
   const [cat, setCat] = useState('')
   const [mins, setMins] = useState(30)
   const [sel, setSel] = useState<number[] | null>(null)
+  const [impMsg, setImpMsg] = useState('')
   const rows = txt.trim()
     ? (() => {
         let head = ''
@@ -1008,7 +1011,7 @@ export function ImportTab() {
     }))
     setTxt('')
     setSel(null)
-    alert(fa(picks.length) + ' کار اضافه شد')
+    setImpMsg('✓ ' + fa(picks.length) + ' کار اضافه شد')
   }
   return (
     <div className="card">
@@ -1062,13 +1065,14 @@ export function ImportTab() {
               ...x,
               dayNotes: { ...x.dayNotes, [date]: (x.dayNotes[date] ? x.dayNotes[date] + '\n' : '') + txt },
             }))
-            setTxt('')
-            alert('در یادداشت روز ذخیره شد')
-          }}
+              setTxt('')
+              setImpMsg('✓ در یادداشت روز ذخیره شد')
+            }}
         >
           📝 ذخیره به‌عنوان یادداشت
         </button>
       </div>
+      {impMsg && <small style={{ color: '#b8ffe0' }}>{impMsg}</small>}
       <small className="muted">{fa(s.tasks.length)} کار در برنامه</small>
     </div>
   )

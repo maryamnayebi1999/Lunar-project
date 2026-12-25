@@ -2,7 +2,7 @@ name: Deploy
 
 on:
   push:
-    branches: [main]
+    branches: [main, master]
   workflow_dispatch:
 
 permissions:
@@ -54,18 +54,25 @@ jobs:
 
       - name: Install dependencies
         working-directory: ${{ steps.app.outputs.dir }}
-        run: npm install --no-audit --no-fund
+        run: |
+          if [ -f package-lock.json ]; then
+            npm ci --no-audit --no-fund
+          else
+            npm install --no-audit --no-fund
+          fi
 
-      - name: Type check (non-blocking)
+      - name: Type check
         working-directory: ${{ steps.app.outputs.dir }}
-        continue-on-error: true
         run: npm run typecheck
 
-      - name: Build
+      - name: Build & verify static assets
         working-directory: ${{ steps.app.outputs.dir }}
         run: |
           npm run build
           test -f dist/index.html
+          test -f dist/room.jpg
+          test -d dist/scenes
+          touch dist/.nojekyll
           ls -la dist
 
       - name: Setup Pages

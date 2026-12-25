@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { VolumeGauge } from '../Gauge'
 import { IconStudio } from '../Icons'
-import { addUrl, removeUrl, getList, loadList, play, pause, next, isPlaying, setVol, getVol, current } from '../music'
+import { addUrl, removeUrl, getList, loadList, next, setVol, getVol, usePlayer, toggle as toggleMusic } from '../music'
 import { penMode, setPenMode } from '../pen'
 import { fa } from '../jalali'
 import { useS, exportJson, validate, empty, useL } from '../store'
@@ -9,7 +9,7 @@ export default function Settings(){
   const{s,set}=useS();const l=useL()
   const imp=(f?:File)=>{if(!f)return;f.text().then(t=>{try{const o=validate(JSON.parse(t));if(!o)return alert(l('فایل نامعتبر','Invalid file'));if(confirm(l('داده‌های فعلی جایگزین شود؟','Replace current data?')))set(()=>o)}catch{alert(l('فایل نامعتبر','Invalid file'))}})}
   const st=(p:object)=>set(x=>({...x,settings:{...x.settings,...p}}))
-  const[pm,setPm]=useState(penMode());const[tr,setTr]=useState(getList());const[url,setUrl]=useState('');const[pl,setPl]=useState(isPlaying())
+  const[pm,setPm]=useState(penMode());const[tr,setTr]=useState(getList());const[url,setUrl]=useState('');const musicP=usePlayer()
   useEffect(()=>{void loadList().then(x=>setTr([...x]))},[])
   const perm=typeof Notification!=='undefined'?Notification.permission:'unsupported'
   const ask=async()=>{if(typeof Notification==='undefined')return alert(l('این مرورگر اعلان را پشتیبانی نمی‌کند (در iOS ابتدا برنامه را به صفحهٔ اصلی اضافه کنید).','Notifications unsupported (on iOS add the app to the Home Screen first).'));const r=await Notification.requestPermission();st({notify:r==='granted'})}
@@ -28,12 +28,12 @@ export default function Settings(){
     <div className="card"><p>{l('اعلان مرورگر:','Browser notifications:')} {perm}</p><button onClick={ask}>{l('فعال‌سازی اعلان','Enable notifications')}</button>
       <small className="muted">{l('اعلان وقتی برنامه کاملاً بسته است به سرور Push نیاز دارد و با GitHub Pages به‌تنهایی ممکن نیست.','Notifications while fully closed need a push backend; GitHub Pages alone cannot do this.')}</small></div>
     <div className="card"><h3>🎵 {l('موسیقی','Music')}</h3>
-      {tr.length===0&&<p className="muted">{l('هنوز آهنگی نیست. فایل‌های CC0 را در public/audio بگذارید و در playlist.json بنویسید، یا لینک مستقیم mp3 اضافه کنید.','No tracks yet. Put CC0 files in public/audio and list them in playlist.json, or add a direct mp3 link.')}</p>}
-      {tr.map(x=><div className="item" key={x.src}>{x.title}{x.src.startsWith('http')&&<button onClick={()=>{removeUrl(x.src);setTr([...getList()])}}>🗑</button>}</div>)}
-      <div className="row"><button onClick={async()=>{if(pl){pause();setPl(false)}else{const ok=await play();setPl(ok);if(!ok)alert(l('آهنگی برای پخش نیست یا مرورگر اجازه نداد.','No playable track.'))}}}>{pl?'⏸':'▶'}</button><button onClick={()=>{next();setPl(true)}}>⏭</button>
-        <VolumeGauge init={getVol()} onChange={setVol}/><small>{current()?.title||''}</small></div>
+      {tr.length===0&&<p className="muted">{l('هنوز آهنگی نیست.','No tracks yet.')}</p>}
+      {tr.map(x=><div className="item" key={x.src}>{x.emoji?x.emoji+' ':''}{x.title}{x.src.startsWith('http')&&!x.src.includes('somafm.com')&&<button onClick={()=>{removeUrl(x.src);setTr([...getList()])}}>🗑</button>}</div>)}
+      <div className="row"><button onClick={()=>{void toggleMusic()}}>{musicP.playing?'⏸':'▶'}</button><button onClick={()=>next()}>⏭</button>
+        <VolumeGauge init={getVol()} onChange={setVol}/><small>{musicP.cur?.title||tr[0]?.title||''}</small></div>
       <div className="row"><input placeholder="https://…/track.mp3" value={url} onChange={e=>setUrl(e.target.value)} style={{flex:1}}/><button onClick={()=>{if(/^https:\/\/\S+$/i.test(url)){addUrl(url);setTr([...getList()]);setUrl('')}else alert(l('لینک مستقیم https به فایل صوتی لازم است','Direct https audio link required'))}}>＋</button></div>
-      <small className="muted">{l('فقط موسیقی با مجوز مناسب (مثل CC0) استفاده کنید.','Use properly licensed music (e.g. CC0) only.')}</small></div>
+      <small className="muted">{l('موسیقی آمادهٔ LUNAR به‌طور خودکار در همهٔ بخش‌ها قابل پخش است.','Built-in LUNAR tracks play seamlessly across all sections.')}</small></div>
     <IconStudio/>
     <div className="card"><small className="muted">Emoji art: OpenMoji — the open-source emoji and icon project. License: CC BY-SA 4.0.</small></div>
     <div className="row"><button onClick={()=>exportJson(s)}>{l('پشتیبان‌گیری JSON','Export JSON')}</button><label className="btn">{l('بازیابی','Import')}<input hidden type="file" accept="application/json" onChange={e=>imp(e.target.files?.[0])}/></label>

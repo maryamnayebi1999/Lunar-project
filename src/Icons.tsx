@@ -697,6 +697,7 @@ export const iconOf = (zone: string, sub: string): string => {
     goals: 'crystal', products: 'potion', am: 'sun', pm: 'moon', skin: 'mirror', inspo: 'frame',
     wish: 'gem', reorder: 'cauldron', expiry: 'hourglass', timer: zone === 'workspace' ? 'tomato' : 'candle',
     sleep: 'moon', mood: 'mood', cycle: 'flower', report: 'chart', world: 'sakura', pomo: 'tomato',
+    ai: 'crystal', hair: 'flower', academy: 'openbook',
   }
   return m[sub] || 'butterfly'
 }

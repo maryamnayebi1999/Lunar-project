@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import Hot from './Hot'
 import { blip, setSound, soundPref } from './sound'
-import { play, pause, isPlaying } from './music'
+import { usePlayer, toggle as toggleMusic } from './music'
 import { useS, useL, uid } from './store'
 import { confetti } from './ui'
 import { ACH, unlockedIds } from './achievements'
@@ -43,28 +43,61 @@ type Zone='library'|'workspace'|'study'|'beauty'|'rest'
 type Spot={label:string;x:number;y:number;w:number;h:number;sub:string}
 type ZoneDef={id:Zone;label:string;x:number;y:number;w:number;h:number;zx:number;zy:number;def:string;spots:Spot[]}
 const ZONES:ZoneDef[]=[
- {id:'rest',label:'تخت و چرخه',x:0,y:38,w:46,h:52,zx:22,zy:68,def:'sleep',spots:[
-  {label:'خواب',x:8,y:60,w:24,h:14,sub:'sleep'},{label:'چرخه',x:2,y:75,w:32,h:15,sub:'cycle'},{label:'یادداشت',x:33,y:63,w:12,h:9,sub:'notes'},{label:'خلق و انرژی',x:56,y:79,w:14,h:10,sub:'mood'}]},
- {id:'workspace',label:'فضای کار',x:37,y:6,w:32,h:48,zx:53,zy:30,def:'tasks',spots:[
-  {label:'کارها',x:40,y:8,w:24,h:18,sub:'tasks'},{label:'تایمر',x:45,y:30,w:17,h:22,sub:'timer'},{label:'گزارش',x:38,y:28,w:7,h:24,sub:'report'},{label:'Focus World',x:62,y:20,w:7,h:32,sub:'world'}]},
- {id:'beauty',label:'استودیو زیبایی',x:58,y:56,w:13,h:12,zx:64,zy:62,def:'products',spots:[
-  {label:'محصولات',x:59,y:58,w:3,h:8,sub:'products'},{label:'صبح',x:62,y:58,w:3,h:8,sub:'am'},{label:'شب',x:65,y:56,w:5,h:10,sub:'pm'},{label:'افزودن',x:57,y:67,w:14,h:4,sub:'add'}]},
- {id:'library',label:'کتابخانه ماه',x:72,y:24,w:28,h:42,zx:86,zy:45,def:'reading',spots:[
-  {label:'افزودن',x:74,y:22,w:24,h:8,sub:'add'},{label:'در حال خواندن',x:76,y:31,w:24,h:10,sub:'reading'},{label:'برای خواندن',x:76,y:42,w:24,h:10,sub:'toread'},{label:'تمام‌شده',x:76,y:53,w:24,h:9,sub:'done'},{label:'اهداف',x:71,y:56,w:6,h:9,sub:'goals'},{label:'علاقه‌مندی',x:88,y:56,w:7,h:9,sub:'fav'}]},
- {id:'study',label:'میز مطالعه',x:68,y:63,w:32,h:20,zx:84,zy:72,def:'calendar',spots:[
-  {label:'ژورنال',x:77,y:62,w:12,h:9,sub:'journal'},{label:'تقویم',x:70,y:56,w:7,h:10,sub:'calendar'},{label:'برنامه',x:88,y:58,w:7,h:10,sub:'tasks'},{label:'استیکر',x:62,y:70,w:9,h:11,sub:'stickers'}]}]
-const CROP:Record<string,number[]>={library:[56,23,44],study:[0,0,100],workspace:[28,6,50],beauty:[0,0,100],rest:[0,38,52]}
+ {id:'rest',label:'تخت و چرخه',x:2,y:24,w:32,h:66,zx:18,zy:58,def:'sleep',spots:[
+  {label:'خواب',x:12,y:46,w:52,h:38,sub:'sleep'},{label:'چرخه',x:70,y:8,w:28,h:50,sub:'cycle'},{label:'یادداشت',x:68,y:58,w:27,h:24,sub:'notes'},{label:'خلق و انرژی',x:32,y:43,w:26,h:16,sub:'mood'}]},
+ {id:'beauty',label:'استودیو زیبایی',x:36,y:38,w:28,h:32,zx:50,zy:52,def:'products',spots:[
+  {label:'محصولات',x:30,y:44,w:11,h:13,sub:'products'},{label:'AI پوست',x:2,y:65,w:23,h:33,sub:'ai'},{label:'روتین شب',x:52,y:48,w:46,h:50,sub:'pm'},{label:'آکادمی تزریق',x:41,y:51,w:20,h:10,sub:'academy'}]},
+ {id:'library',label:'کتابخانه ماه',x:68,y:14,w:30,h:48,zx:82,zy:38,def:'reading',spots:[
+  {label:'در حال خواندن',x:55,y:73,w:24,h:15,sub:'reading'},{label:'برای خواندن',x:72,y:26,w:15,h:34,sub:'toread'},{label:'افزودن',x:45,y:12,w:24,h:18,sub:'add'},{label:'اهداف',x:45,y:32,w:23,h:20,sub:'goals'}]},
+ {id:'workspace',label:'فضای کار',x:72,y:53,w:26,h:24,zx:84,zy:64,def:'tasks',spots:[
+  {label:'کارها',x:35,y:50,w:33,h:25,sub:'tasks'},{label:'تایمر',x:62,y:52,w:8,h:15,sub:'timer'},{label:'گزارش',x:6,y:65,w:27,h:17,sub:'report'},{label:'اتاق تمرکز',x:74,y:48,w:21,h:23,sub:'world'}]},
+ {id:'study',label:'میز مطالعه',x:0,y:60,w:24,h:34,zx:12,zy:76,def:'calendar',spots:[
+  {label:'ژورنال',x:3,y:56,w:20,h:32,sub:'journal'},{label:'تقویم',x:36,y:71,w:28,h:20,sub:'calendar'},{label:'برنامه',x:15,y:79,w:22,h:18,sub:'tasks'},{label:'استیکر',x:88,y:68,w:11,h:22,sub:'stickers'}]}]
+const CROP:Record<string,number[]>={library:[0,0,100],study:[0,0,100],workspace:[0,0,100],beauty:[0,0,100],rest:[0,0,100]}
 const mapSpot=(zid:string,p:Spot):Spot=>{const[cx,cy,cs]=CROP[zid];return{...p,x:(p.x-cx)/cs*100,y:(p.y-cy)/cs*100,w:p.w/cs*100,h:p.h/cs*100}}
 const OBJ:Record<string,Spot[]>={
- library:[{label:'کتاب‌های بالا',x:74,y:22,w:9,h:6,sub:'add'},{label:'معجون‌ها',x:83,y:19,w:10,h:9,sub:'goals'},{label:'کتاب‌ها',x:76,y:31,w:7,h:10,sub:'reading'},{label:'قطب‌نما',x:83,y:32,w:7,h:10,sub:'goals'},{label:'کتاب‌ها',x:90,y:31,w:10,h:10,sub:'reading'},{label:'کتاب‌ها',x:76,y:42,w:7,h:10,sub:'toread'},{label:'طومار',x:84,y:42,w:7,h:9,sub:'notes'},{label:'معجون',x:91,y:43,w:7,h:9,sub:'fav'},{label:'کتاب‌ها',x:76,y:53,w:11,h:9,sub:'done'},{label:'شیشه‌ها',x:87,y:53,w:8,h:9,sub:'fav'},{label:'کتاب‌ها',x:95,y:53,w:5,h:9,sub:'done'},{label:'کتاب جادو',x:77,y:62,w:11,h:6,sub:'notes'},{label:'فانوس',x:72,y:56,w:6,h:8,sub:'goals'},{label:'پر نوشتن',x:88,y:57,w:6,h:7,sub:'fav'}],
+ library:[
+  {label:'کتاب باز · در حال خواندن',x:55,y:73,w:24,h:15,sub:'reading'},
+  {label:'ساعت شنی · پومودورو مطالعه',x:70,y:65,w:9,h:13,sub:'pomo'},
+  {label:'قفسهٔ بالا · افزودن کتاب',x:45,y:12,w:24,h:18,sub:'add'},
+  {label:'اسطرلاب و کریستال · اهداف',x:45,y:32,w:23,h:20,sub:'goals'},
+  {label:'نردبان چوبی · برای خواندن',x:72,y:26,w:15,h:34,sub:'toread'},
+  {label:'قفسهٔ چپ · تمام‌شده',x:45,y:51,w:23,h:11,sub:'done'},
+  {label:'صندلی مخملی · علاقه‌مندی',x:4,y:57,w:36,h:38,sub:'fav'},
+  {label:'شومینه و قلم · یادداشت‌ها',x:79,y:66,w:18,h:20,sub:'notes'}],
  study:[{label:'تبلت جادویی · تقویم',x:36,y:71,w:28,h:20,sub:'calendar'},{label:'کرهٔ آسمان · تقویم',x:63,y:27,w:18,h:50,sub:'calendar'},{label:'دسته کتاب · ژورنال',x:3,y:56,w:20,h:32,sub:'journal'},{label:'کتاب‌های باز · یادداشت روز',x:22,y:50,w:18,h:22,sub:'notes'},{label:'کتاب‌های قدیمی · یادداشت روز',x:80,y:58,w:18,h:26,sub:'notes'},{label:'نقشهٔ ستارگان · برنامهٔ روز',x:15,y:79,w:22,h:18,sub:'tasks'},{label:'طالع‌بینی · یادداشت روز',x:68,y:78,w:22,h:19,sub:'notes'},{label:'گوی کریستال · استیکر',x:88,y:68,w:11,h:22,sub:'stickers'},{label:'تلسکوپ · یادداشت روز',x:0,y:26,w:9,h:18,sub:'notes'},{label:'قفسهٔ چپ بالا · برنامهٔ روز',x:2,y:4,w:20,h:18,sub:'tasks'},{label:'قفسهٔ چپ پایین · استیکر',x:2,y:21,w:20,h:15,sub:'stickers'},{label:'شمع‌ها · استیکر',x:80,y:4,w:18,h:22,sub:'stickers'},{label:'معجون‌ها · استیکر',x:80,y:27,w:18,h:22,sub:'stickers'},{label:'پنجرهٔ ماه · ژورنال',x:36,y:0,w:28,h:40,sub:'journal'},{label:'ظرف‌های لب پنجره · برنامهٔ روز',x:38,y:41,w:32,h:11,sub:'tasks'},{label:'ساعت جیبی · برنامهٔ روز',x:14,y:49,w:8,h:12,sub:'tasks'},{label:'دوات · ژورنال',x:9,y:55,w:8,h:10,sub:'journal'},{label:'قاب نقاشی · استیکر',x:26,y:34,w:12,h:26,sub:'stickers'},{label:'قاب راست · یادداشت روز',x:66,y:6,w:10,h:26,sub:'notes'},{label:'قطب‌نما · برنامهٔ روز',x:40,y:64,w:10,h:6,sub:'tasks'},{label:'جعبهٔ چوبی · استیکر',x:66,y:66,w:8,h:9,sub:'stickers'},{label:'گیاهان خشک · یادداشت روز',x:21,y:3,w:10,h:17,sub:'notes'},{label:'گیاهان خشک · ژورنال',x:72,y:3,w:8,h:16,sub:'journal'}],
- workspace:[{label:'پنجرهٔ گل‌دار',x:42,y:8,w:20,h:16,sub:'tasks'},{label:'پنجره چپ',x:38,y:24,w:7,h:26,sub:'report'},{label:'قلعه (تایمر)',x:45,y:30,w:17,h:20,sub:'timer'},{label:'پنجره راست',x:62,y:20,w:7,h:30,sub:'world'},{label:'کریستال',x:71,y:8,w:4,h:17,sub:'world'},{label:'فانوس',x:29,y:14,w:4,h:10,sub:'tasks'}],
- beauty:[{label:'آینه · چک پوست',x:24,y:12,w:22,h:36,sub:'skin'},{label:'شیشه‌ها · محصولات',x:27,y:40,w:15,h:15,sub:'products'},{label:'جواهرات · لیست خرید',x:21,y:53,w:28,h:4,sub:'wish'},{label:'عطر · انقضا',x:47,y:43,w:7,h:11,sub:'expiry'},{label:'شمع · تایمر ماسک',x:12,y:30,w:11,h:22,sub:'timer'},{label:'شمع · تایمر ماسک',x:50,y:33,w:11,h:20,sub:'timer'},{label:'شمع کوچک',x:58,y:46,w:5,h:8,sub:'timer'},{label:'کشوی چپ · افزودن',x:24,y:57,w:13,h:13,sub:'add'},{label:'کشوی وسط · علاقه‌مندی',x:37,y:56,w:13,h:7,sub:'fav'},{label:'کشوی راست · تمدید خرید',x:56,y:55,w:10,h:10,sub:'reorder'},{label:'نیمکت · روتین شب',x:44,y:56,w:50,h:34,sub:'pm'},{label:'پرتره · الهام',x:67,y:3,w:11,h:30,sub:'inspo'},{label:'قاب رز · الهام',x:0,y:0,w:15,h:26,sub:'inspo'},{label:'قاب بیضی · روتین صبح',x:3,y:28,w:9,h:16,sub:'am'},{label:'گل‌های رز · علاقه‌مندی',x:0,y:66,w:10,h:22,sub:'fav'},{label:'شیشهٔ کف · محصولات',x:24,y:84,w:6,h:9,sub:'products'},{label:'فرش · روتین صبح',x:45,y:92,w:42,h:8,sub:'am'}],
- rest:[{label:'بالش‌ها',x:1,y:60,w:9,h:10,sub:'mood'},{label:'خوابیده',x:8,y:60,w:22,h:12,sub:'sleep'},{label:'تاج تخت',x:14,y:55,w:24,h:6,sub:'sleep'},{label:'پتو',x:2,y:72,w:33,h:18,sub:'cycle'},{label:'کتاب روی میز',x:33,y:63,w:12,h:8,sub:'notes'},{label:'پرده چپ',x:0,y:38,w:8,h:22,sub:'mood'},{label:'پرده راست',x:36,y:40,w:10,h:24,sub:'notes'},{label:'کتاب‌های کف',x:36,y:80,w:10,h:8,sub:'notes'},{label:'رون‌ها',x:30,y:40,w:4,h:20,sub:'cycle'}]}
+ workspace:[
+  {label:'لپ‌تاپ · کارها و درس‌ها',x:35,y:50,w:33,h:25,sub:'tasks'},
+  {label:'ساعت شنی بنفش · تایمر تمرکز',x:62,y:52,w:8,h:15,sub:'timer'},
+  {label:'کتاب‌های آناتومی و پزشکی · گزارش',x:6,y:65,w:27,h:17,sub:'report'},
+  {label:'گوی ماه و کهکشان · اتاق تمرکز',x:74,y:48,w:21,h:23,sub:'world'},
+  {label:'پنجرهٔ رصدخانه · اتاق تمرکز',x:22,y:4,w:56,h:46,sub:'world'},
+  {label:'چراغ مطالعه مسی · کارها',x:13,y:28,w:28,h:40,sub:'tasks'}],
+ beauty:[
+  {label:'آینه · حال پوست',x:23,y:7,w:34,h:44,sub:'skin'},
+  {label:'سرم‌ها · محصولات',x:30,y:44,w:11,h:13,sub:'products'},
+  {label:'شیشه‌های مراقبت · محصولات',x:50,y:42,w:12,h:13,sub:'products'},
+  {label:'شیشهٔ عطر · انقضا',x:22,y:46,w:9,h:14,sub:'expiry'},
+  {label:'سینی جواهر · لیست خرید',x:28,y:56,w:14,h:7,sub:'wish'},
+  {label:'دفتر زیبایی · آکادمی تزریق',x:41,y:51,w:20,h:10,sub:'academy'},
+  {label:'شمعدان چپ · تایمر ماسک',x:14,y:34,w:8,h:26,sub:'timer'},
+  {label:'شمعدان راست · تایمر ماسک',x:60,y:32,w:10,h:25,sub:'timer'},
+  {label:'کشوی چپ · افزودن محصول',x:26,y:63,w:16,h:15,sub:'add'},
+  {label:'کشوی وسط · علاقه‌مندی‌ها',x:42,y:59,w:24,h:12,sub:'fav'},
+  {label:'کشوی راست · تمدید خرید',x:67,y:53,w:12,h:15,sub:'reorder'},
+  {label:'تابلوها · الهام و مراقبت مو',x:66,y:2,w:14,h:38,sub:'hair'},
+  {label:'گلدان رز · AI پوست و پزشکی',x:2,y:65,w:23,h:33,sub:'ai'},
+  {label:'کاناپه مخمل · روتین شب',x:52,y:48,w:46,h:50,sub:'pm'}],
+ rest:[
+  {label:'تخت خواب ماه · خواب',x:12,y:46,w:52,h:38,sub:'sleep'},
+  {label:'بالش‌ها · خلق و انرژی',x:32,y:43,w:26,h:16,sub:'mood'},
+  {label:'دفتر و دمنوش · یادداشت',x:68,y:58,w:27,h:24,sub:'notes'},
+  {label:'پنجرهٔ فازهای ماه · چرخه',x:70,y:8,w:28,h:50,sub:'cycle'},
+  {label:'قفسهٔ آرامش · خلق و انرژی',x:1,y:24,w:17,h:36,sub:'mood'}]}
 const NAV=[['🏠','خانه','Home'],['📖','ژورنال','Journal'],['📅','تقویم','Calendar'],['🩸','چرخه','Cycle'],['✨','استیکر','Stickers'],['🌙','همراه','Companion'],['⚙️','تنظیمات','Settings'],['💰','امور مالی','Finance'],['🎬','فیلم و سریال','Cinema'],['🧩','ویجت‌ها','Widgets'],['🔁','عادت‌ها','Habits'],['🛒','لیست و برنامهٔ غذایی','Lists'],['💪','سلامت','Health'],['🎯','اهداف','Goals'],['🕸️','چرخهٔ زندگی','Insights']]
 const hhmm=(d:Date)=>`${String(d.getHours()).padStart(2,'0')}:${String(d.getMinutes()).padStart(2,'0')}`
 export default function App(){
-  const{s,set}=useS();const l=useL()
+  const{s,set}=useS();const l=useL();const musicP=usePlayer()
   const[sec,setSec]=useState<string|null>(null);const[zone,setZone]=useState<ZoneDef|null>(null);const[sub,setSub]=useState('')
   const[fly,setFly]=useState<{id:number;x:number;y:number;e:string}[]>([]);const[menu,setMenu]=useState(false);const[pins,setPinsS]=useState<string[]>(()=>{try{const v=JSON.parse(localStorage.getItem('lunar-pins')||'');if(Array.isArray(v))return v}catch{}return['journal','calendar','pomo','finance']});const[recent,setRecent]=useState<string[]>(()=>{try{const v=JSON.parse(localStorage.getItem('lunar-recent')||'');if(Array.isArray(v))return v}catch{}return[]})
   const setPins=(p:string[])=>{setPinsS(p);try{localStorage.setItem('lunar-pins',JSON.stringify(p))}catch{}}
@@ -165,7 +198,7 @@ export default function App(){
       if(!quiet&&s.settings.notify&&typeof Notification!=='undefined'&&Notification.permission==='granted')fired.forEach(f=>{try{new Notification('LUNAR',{body:f})}catch(err){console.error(err)}})}
     tick();const i=setInterval(tick,20000);return()=>clearInterval(i)},[s.reminders,s.notified,s.settings])
   const nextT=[...s.tasks].filter(k=>!k.done).sort((a,b)=>a.date.localeCompare(b.date))[0]?.title||''
-  useEffect(()=>{if(localStorage.getItem('lunar-study-v2'))return;localStorage.setItem('lunar-study-v2','1');set(x=>({...x,hot:Object.fromEntries(Object.entries(x.hot).filter(([k])=>!k.startsWith('o:study:')))}))},[])
+  useEffect(()=>{if(localStorage.getItem('lunar-scenes-v3'))return;try{localStorage.setItem('lunar-scenes-v3','1')}catch{};set(x=>({...x,hot:{}}))},[])
   const panRef=useRef(0);const spanRef=useRef(0);const rafRef=useRef(0);const drg=useRef({down:false,moved:false,sx:0,sp:0,lx:0,lt:0,v:0})
   const panEl=()=>zone?sceneRef.current:roomRef.current
   const maxPan=()=>{const el=panEl();if(zone&&zone.id==='study')return 0;const w=el?el.offsetWidth:Math.max(window.innerWidth,window.innerHeight);return Math.max(0,(w-window.innerWidth)/2)}
@@ -184,13 +217,13 @@ export default function App(){
   const ZS:Record<string,[string,string,string][]>={
     study:[['calendar','📅','تقویم'],['tasks','📝','برنامهٔ روز'],['journal','📖','ژورنال'],['stickers','✨','استیکر'],['notes','🗒️','یادداشت روز']],
     library:[['reading','📖','در حال خواندن'],['pomo','⏱','پومودورو مطالعه'],['toread','📚','برای خواندن'],['done','✅','تمام‌شده'],['fav','💜','علاقه‌مندی'],['add','➕','افزودن'],['notes','🗒️','یادداشت‌ها'],['goals','🎯','اهداف و ردیاب']],
-    beauty:[['products','🧴','محصولات'],['add','📦','افزودن'],['am','☀️','روتین صبح'],['pm','🌙','روتین شب'],['skin','✨','پوست من'],['fav','💜','علاقه‌مندی‌ها'],['inspo','🖼️','الهام'],['wish','💎','لیست خرید'],['reorder','🔄','تمدید خرید'],['expiry','🧪','انقضا'],['timer','🕯️','تایمر ماسک']],
+    beauty:[['products','🧴','محصولات'],['ai','✨','AI پوست'],['am','☀️','روتین صبح'],['pm','🌙','روتین شب'],['skin','🫧','پوست من'],['hair','💇‍♀️','مراقبت مو'],['academy','💉','آکادمی زیبایی'],['add','📦','افزودن'],['fav','💜','علاقه‌مندی‌ها'],['inspo','🖼️','الهام'],['wish','💎','لیست خرید'],['reorder','🔄','تمدید خرید'],['expiry','🧪','انقضا'],['timer','🕯️','تایمر ماسک']],
     rest:[['sleep','😴','خواب'],['mood','💜','خلق و انرژی'],['notes','🗒️','یادداشت'],['cycle','🌸','چرخه']],
     workspace:[['tasks','✅','کارها و درس‌ها'],['timer','🍅','تایمر تمرکز'],['report','📊','گزارش'],['world','🌍','اتاق تمرکز و دنیا']]}
   const roomBg={backgroundImage:'url(room.jpg), linear-gradient(160deg,#2a1450,#5b2d91)',backgroundSize:'100% 100%',backgroundPosition:'center'}
   const room:any=zone?{...roomBg,transformOrigin:`${zone.zx}% ${zone.zy}%`,transform:`translate(${50-zone.zx}%,${30-zone.zy}%) scale(2.4)`}:{...roomBg,transform:`translate3d(${panRef.current}px,0,0)`}
   const titles:Record<string,string>={library:'📚 Moon Library',workspace:'💻 Moon Workspace',focusroom:'🌸 اتاق تمرکز انیمه‌ای',study:'📅 Moon Study',beauty:'🪞 Moon Beauty',rest:'🌙 Moon Rest & Cycle',companion:'🌙 Moon Companion',settings:'⚙️ '+l('تنظیمات','Settings'),finance:'💰 Moon Finance',cinema:'🎬 LUNARFLIX',widgets:'🧩 Moon Widgets',habits:'🔁 عادت‌ها',lists:'🛒 لیست‌ها و برنامهٔ غذایی',health:'💪 سلامت',goals:'🎯 اهداف',insights:'🕸️ چرخهٔ زندگی',review:'🗓 مرور هفته',quest:'🎮 ماجراجویی ماه',player:'🎧 موسیقی و پادکست',achievements:'🏆 نشان‌ها',universe:'🪐 جهان من'}
-  return <div className="app" data-layout={lay} style={{['--lvl' as any]:lvl} as any}>
+  return <div className="app" data-layout={lay} data-inroom={zone&&!pop?'1':undefined} style={{['--lvl' as any]:lvl} as any}>
     <div className="stage" style={{touchAction:zone||edit?undefined:'none'}} onPointerDown={stageDown}><div className="room" ref={roomRef} style={room}>
       <div className="tint" style={{background:tint}}/>
       <div className="moonbeams" aria-hidden="true"/>
@@ -206,7 +239,7 @@ export default function App(){
     </div></div>
     {hintOn&&!zone&&!sec&&maxPan()>0&&<div className="panhint">‹ بکشید تا بقیهٔ اتاق را ببینید ›</div>}
     {zone&&<div className="stage2" style={zone.id==='study'?{backgroundImage:'url(scenes/study-bg.jpg)',backgroundSize:'cover',backgroundPosition:'center'}:undefined}><div className="scene" data-z={zone.id} data-wide={zone.id==='study'?'1':undefined} ref={sceneRef} key={zone.id} onPointerDown={stageDown} style={{backgroundImage:`url(scenes/${zone.id}.jpg), linear-gradient(160deg,#2a1450,#5b2d91)`,backgroundSize:'100% 100%',...(zone.id==='study'?{}:{transform:baseT(spanRef.current)})}}><div className="tint" style={{background:tint}}/><div className="room-vig soft" aria-hidden="true"/><div className="sweep"/>{burstEls('scene')}{zone.id==='beauty'&&<BeautyFx/>}{zone.id==='study'&&<StudyFx date={faDate(todayIso())} open={openT} next={nextT}/>}
-      {(OBJ[zone.id]||[]).map((q,i)=>{const m=mapSpot(zone.id,q);const id='o:'+zone.id+':'+i;return <Hot key={id} id={id} box={s.hot[id]||{x:m.x,y:m.y,w:m.w,h:m.h}} label={q.label} edit={edit} cls={'hot spot'+(sub===q.sub?' on':'')} roomRef={sceneRef} fx={boom('scene')} onClick={()=>{if(drg.current.moved)return;blip(380+i*55);setSub(q.sub);setPop(true);if(zone.id==='beauty'||zone.id==='study'){const bx=s.hot[id]||m;const fid=Date.now()+Math.random();const EM:Record<string,string>={products:'🧴',expiry:'🧪',wish:'💎',timer:'🕯️',reorder:'🔄',add:'📦',fav:'💜',skin:'✨',pm:'🌙',am:'☀️',inspo:'🖼️',calendar:'📅',journal:'📖',tasks:'📝',stickers:'✨',notes:'🗒️'};setFly(a=>[...a,{id:fid,x:bx.x+bx.w/2,y:bx.y+bx.h/2,e:EM[q.sub]||'✨'}]);setTimeout(()=>setFly(a=>a.filter(f=>f.id!==fid)),1300)}}}/>})}{fly.map(f=><div key={f.id} className="fly" style={{left:f.x+'%',top:f.y+'%'}}>{f.e}<u/><u/><u/><u/></div>)}</div></div>}
+      {(OBJ[zone.id]||[]).map((q,i)=>{const m=mapSpot(zone.id,q);const id='o:'+zone.id+':'+i;return <Hot key={id} id={id} box={s.hot[id]||{x:m.x,y:m.y,w:m.w,h:m.h}} label={q.label} edit={edit} cls={'hot spot'+(sub===q.sub?' on':'')} roomRef={sceneRef} fx={boom('scene')} onClick={()=>{if(drg.current.moved)return;blip(380+i*55);setSub(q.sub);setPop(true);if(zone.id==='beauty'||zone.id==='study'){const bx=s.hot[id]||m;const fid=Date.now()+Math.random();const EM:Record<string,string>={products:'🧴',ai:'✨',hair:'💇‍♀️',academy:'💉',expiry:'🧪',wish:'💎',timer:'🕯️',reorder:'🔄',add:'📦',fav:'💜',skin:'✨',pm:'🌙',am:'☀️',inspo:'🖼️',calendar:'📅',journal:'📖',tasks:'📝',stickers:'✨',notes:'🗒️'};setFly(a=>[...a,{id:fid,x:bx.x+bx.w/2,y:bx.y+bx.h/2,e:EM[q.sub]||'✨'}]);setTimeout(()=>setFly(a=>a.filter(f=>f.id!==fid)),1300)}}}/>})}{fly.map(f=><div key={f.id} className="fly" style={{left:f.x+'%',top:f.y+'%'}}>{f.e}<u/><u/><u/><u/></div>)}</div></div>}
     {zone&&!edit&&!pop&&<RoomNav zoneId={zone.id} zoneLabel={zone.label} zoneColor={ZC[zone.id]||'#c79bff'} items={ZS[zone.id]||[]} activeSub={sub} state={s} reserveBottom={rs.b} onSelectSub={sb=>{setSub(sb);setPop(true)}} onSwitchZone={z=>go(z)} onOpenSec={opn} onBack={back}/>}
     {!sec&&!zone&&!edit&&<HomeHub s={s} set={set} level={level} pts={pts} nextAt={nextAt} onGoZone={go} onOpenSec={opn} onOpenMenu={()=>setMenu(true)}/>}
     {edit&&<div className="editbar"><b>ویرایش کادرها: بکشید یا از گوشه اندازه بدهید</b>
@@ -215,8 +248,8 @@ export default function App(){
     {sec&&!edit&&(!zone||pop)&&<div data-sec={sec} className={'panel'+(zone?' pop':'')+(sec==='cinema'?' cinema':'')}><header>{zone?<><button onClick={()=>setPop(false)}>✕ {l('بستن','Close')}</button><button onClick={back}>🏠</button></>:<button onClick={back}>↩ {l('بازگشت به اتاق','Back to room')}</button>}<h2>{titles[sec]}</h2></header>
       <div className="body">{sec==='library'&&<Library sub={sub} go={go} opn={opn}/>}{sec==='workspace'&&<Workspace sub={sub} opn={opn}/>}{sec==='focusroom'&&<FocusRoom/>}{sec==='study'&&<Study sub={sub}/>}{sec==='beauty'&&<Beauty sub={sub}/>}{sec==='rest'&&<Rest sub={sub}/>}{sec==='companion'&&<Companion go={go} opn={opn}/>}{sec==='settings'&&<Settings/>}{sec==='finance'&&<Finance/>}{sec==='cinema'&&<Cinema/>}{sec==='widgets'&&<Widgets go={opn}/>}{sec==='habits'&&<Habits/>}{sec==='lists'&&<Lists/>}{sec==='health'&&<Health/>}{sec==='goals'&&<Goals/>}{sec==='insights'&&<Insights/>}{sec==='review'&&<Review/>}{sec==='quest'&&<Quest/>}{sec==='player'&&<Player/>}{sec==='achievements'&&<Achievements/>}{sec==='universe'&&<Universe go={go} opn={opn}/>}</div></div>}
     <div className="toasts" role="status" aria-live="polite">{toasts.map((t,i)=><div key={i} className="toast" onClick={()=>{setToasts(a=>a.filter((_,j)=>j!==i));if(t.includes('Brief')||t.includes('Review')){setZone(null);setSec('companion')}else if(t.includes('پشتیبان')){setZone(null);setSec('settings')}else if(t.includes('نشان جدید')){setZone(null);setSec('achievements')}}}>{t}</div>)}</div>
-    {sec!=='player'&&<MiniPlayer onOpen={()=>opn('player')}/>}
-    <Dock auto={Math.min(vp.w,vp.h)<600&&!!(sec||zone)} resetKey={(sec||'')+(zone?zone.id:'')} onReserve={setRs}><button className="dkico" title="خانه" aria-label="خانه" onClick={back}><Ico k="home" size={26}/></button>{pins.map(id=>ITEMS.find(x=>x.id===id)).filter(Boolean).map(it=><button className="dkico" key={it!.id} title={it!.title} aria-label={it!.title} onClick={()=>runItem(it!)}><Ico k={menuIconKey(it!.id)} size={26} fb={it!.icon}/></button>)}<button className="menubtn dkico" title="همه بخش‌ها" aria-label="all sections" onClick={()=>setMenu(true)}><Ico k="dockmenu" size={28}/></button><button className="dkico" title="موسیقی" aria-label="music" onClick={async()=>{if(isPlaying())pause();else if(!(await play()))alert(l('آهنگی نیست؛ از تنظیمات اضافه کنید','No tracks: add some in Settings'))}}><Ico k="music" size={25}/></button><button className="dkico" title="صدا" aria-label="sound" onClick={toggleSnd}><Ico k={snd?'soundon':'soundoff'} size={25}/></button><button className="dkico" title="حالت روز و شب" aria-label="light dark mode" onClick={()=>set(x=>({...x,settings:{...x.settings,mode:x.settings.mode==='auto'?'light':x.settings.mode==='light'?'dark':'auto'}}))}><Ico k={s.settings.mode==='auto'?'autoMode':s.settings.mode==='light'?'sun':'moon'} size={25}/></button></Dock>
+    {sec!=='player'&&!(vp.w<=640&&!sec&&!zone)&&<MiniPlayer onOpen={()=>opn('player')}/>}
+    <Dock auto={Math.min(vp.w,vp.h)<600&&!!(sec||zone)} resetKey={(sec||'')+(zone?zone.id:'')} onReserve={setRs}><button className="dkico" title="خانه" aria-label="خانه" onClick={back}><Ico k="home" size={26}/></button>{pins.map(id=>ITEMS.find(x=>x.id===id)).filter(Boolean).map(it=><button className="dkico" key={it!.id} title={it!.title} aria-label={it!.title} onClick={()=>runItem(it!)}><Ico k={menuIconKey(it!.id)} size={26} fb={it!.icon}/></button>)}<button className="menubtn dkico" title="همه بخش‌ها" aria-label="all sections" onClick={()=>setMenu(true)}><Ico k="dockmenu" size={28}/></button><button className={'dkico'+(musicP.playing?' on':'')} title={musicP.playing?'توقف موسیقی':'پخش موسیقی'} aria-label="music" onClick={async()=>{await toggleMusic()}}><Ico k="music" size={25}/></button><button className="dkico" title="صدا" aria-label="sound" onClick={toggleSnd}><Ico k={snd?'soundon':'soundoff'} size={25}/></button><button className="dkico" title="حالت روز و شب" aria-label="light dark mode" onClick={()=>set(x=>({...x,settings:{...x.settings,mode:x.settings.mode==='auto'?'light':x.settings.mode==='light'?'dark':'auto'}}))}><Ico k={s.settings.mode==='auto'?'autoMode':s.settings.mode==='light'?'sun':'moon'} size={25}/></button></Dock>
     <IconDefs/>
     <FxLayer/>
     {portal&&<Portal key={portal.id} x={portal.x} y={portal.y} c={portal.c} out={portal.out}/>}

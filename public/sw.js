@@ -1,4 +1,4 @@
-const C = 'lunar-v6';
+const C = 'lunar-v7';
 self.addEventListener('install', e => {
   self.skipWaiting();
   e.waitUntil(
@@ -23,7 +23,7 @@ self.addEventListener('fetch', e => {
     /\.(mp3|ogg|m4a|wav|mp4|webm)$/i.test(u.pathname)
   ) return;
   e.respondWith(
-    fetch(r)
+    fetch(r, { cache: r.mode === 'navigate' ? 'no-cache' : 'default' })
       .then(res => {
         if (res.ok && res.type === 'basic') {
           const c = res.clone();
