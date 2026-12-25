@@ -372,6 +372,9 @@ export default function HomeHub({
           <button type="button" onClick={() => onOpenSec('universe')}>
             <Ico k="planet" size={18} /> <span>جهان من</span>
           </button>
+          <button type="button" onClick={() => onOpenSec('wardrobe')}>
+            <Ico k="wardrobe" size={18} /> <span>کمد لباس</span>
+          </button>
           <button type="button" onClick={() => onGoZone('beauty', 'academy')}>
             <Ico k="openbook" size={18} /> <span>آکادمی زیبایی</span>
           </button>

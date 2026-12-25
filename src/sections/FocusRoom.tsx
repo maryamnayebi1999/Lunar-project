@@ -73,8 +73,14 @@ export default function FocusRoom() {
     const eng = new FocusAudioEngine()
     engineRef.current = eng
     const cl = window.setInterval(() => setClock(fmtClock()), 15000)
+    const onUserGesture = () => {
+      // Auto-resume audio context on any user click
+      eng.setVolume('rain', vols.rain)
+    }
+    window.addEventListener('pointerdown', onUserGesture, { once: true })
     return () => {
       window.clearInterval(cl)
+      window.removeEventListener('pointerdown', onUserGesture)
       eng.dispose()
       engineRef.current = null
     }
@@ -544,6 +550,21 @@ export default function FocusRoom() {
               ))}
             </div>
           )}
+          <button
+            type="button"
+            className="fr-chip on"
+            onClick={() => {
+              setMuted(false)
+              engineRef.current?.setMuted(false)
+              applyVol('rain', 0.45)
+              applyVol('cafe', 0.35)
+              applyVol('lofi', 0.3)
+              blip(780)
+            }}
+            title="پخش فوری صدای باران و کافه"
+          >
+            🔊 پخش صداها
+          </button>
           <button
             type="button"
             className="fr-chip"

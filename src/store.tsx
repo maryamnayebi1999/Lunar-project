@@ -31,9 +31,13 @@ export type Life={name:string;applied:boolean;goals:LifeGoal[];pipe:Pipe[];paper
 export type Weight={id:string;date:string;kg:number}
 export type Workout={id:string;date:string;type:string;mins:number}
 export type Med={id:string;name:string;dose:string;taken:string[]}
+export type WardrobeCat='top'|'bottom'|'dress'|'outer'|'shoes'|'bag'|'acc'
+export type WardrobeSeason='all'|'spring'|'summer'|'autumn'|'winter'
+export type WardrobeItem={id:string;name:string;cat:WardrobeCat;color:string;season:WardrobeSeason;occasion:string;brand:string;notes:string;img?:string;fav:boolean;wears:number;lastWorn?:string}
+export type Outfit={id:string;name:string;itemIds:string[];occasion:string;season:WardrobeSeason;notes:string;fav:boolean;wears:number;lastWorn?:string;createdAt:string}
 export interface Settings{morning:string;evening:string;lang:'fa'|'en';theme:'purple'|'rose'|'midnight';mode:'auto'|'light'|'dark';quietFrom:string;quietTo:string;notify:boolean;scheduled:boolean}
-export interface State{books:Book[];tasks:Task[];products:Product[];routines:Routine[];routineLog:Record<string,string[]>;journal:Journal[];rest:Rest[];cycles:Cycle[];cycleLogs:Record<string,CycleLog>;sessions:Session[];reminders:Reminder[];placed:Record<string,Placed[]>;favStickers:string[];customStickers:Custom[];goals:Goal[];readLog:Record<string,number>;dayNotes:Record<string,string>;notified:Record<string,boolean>;hot:Record<string,Box>;ink:Record<string,string>;txs:Tx[];budgets:Record<string,number>;savings:Saving[];subs:Sub[];debts:Debt[];media:Media[];habits:Habit[];lists:ListT[];weights:Weight[];workouts:Workout[];meds:Med[];life:Life;settings:Settings}
-export const empty:State={books:[],tasks:[],products:[],routines:[{id:'am',name:'روتین صبح',when:'am',items:[]},{id:'pm',name:'روتین شب',when:'pm',items:[]}],routineLog:{},journal:[],rest:[],cycles:[],cycleLogs:{},sessions:[],reminders:[],placed:{},favStickers:[],customStickers:[],goals:[],readLog:{},dayNotes:{},notified:{},hot:{},ink:{},txs:[],budgets:{},savings:[],subs:[],debts:[],media:[],habits:[],lists:[],weights:[],workouts:[],meds:[],life:{name:'',applied:false,goals:[],pipe:[],papers:[],refl:{},learn:{},errors:[],body:[]},settings:{morning:'08:00',evening:'21:00',lang:'fa',theme:'purple',mode:'auto',quietFrom:'22:30',quietTo:'07:00',notify:false,scheduled:true}}
+export interface State{books:Book[];tasks:Task[];products:Product[];routines:Routine[];routineLog:Record<string,string[]>;journal:Journal[];rest:Rest[];cycles:Cycle[];cycleLogs:Record<string,CycleLog>;sessions:Session[];reminders:Reminder[];placed:Record<string,Placed[]>;favStickers:string[];customStickers:Custom[];goals:Goal[];readLog:Record<string,number>;dayNotes:Record<string,string>;notified:Record<string,boolean>;hot:Record<string,Box>;ink:Record<string,string>;txs:Tx[];budgets:Record<string,number>;savings:Saving[];subs:Sub[];debts:Debt[];media:Media[];habits:Habit[];lists:ListT[];weights:Weight[];workouts:Workout[];meds:Med[];wardrobe:WardrobeItem[];outfits:Outfit[];life:Life;settings:Settings}
+export const empty:State={books:[],tasks:[],products:[],routines:[{id:'am',name:'روتین صبح',when:'am',items:[]},{id:'pm',name:'روتین شب',when:'pm',items:[]}],routineLog:{},journal:[],rest:[],cycles:[],cycleLogs:{},sessions:[],reminders:[],placed:{},favStickers:[],customStickers:[],goals:[],readLog:{},dayNotes:{},notified:{},hot:{},ink:{},txs:[],budgets:{},savings:[],subs:[],debts:[],media:[],habits:[],lists:[],weights:[],workouts:[],meds:[],wardrobe:[],outfits:[],life:{name:'',applied:false,goals:[],pipe:[],papers:[],refl:{},learn:{},errors:[],body:[]},settings:{morning:'08:00',evening:'21:00',lang:'fa',theme:'purple',mode:'auto',quietFrom:'22:30',quietTo:'07:00',notify:false,scheduled:true}}
 const KEY='lunar-v1'
 function norm(o:any):State{
   const base:any=o&&typeof o==='object'&&!Array.isArray(o)?o:{}
@@ -55,6 +59,32 @@ function norm(o:any):State{
   s.lists=s.lists.map((l:any)=>({...l,items:Array.isArray(l.items)?l.items.filter((x:any)=>x&&typeof x==='object'):[]}))
   s.habits=s.habits.map((h:any)=>({...h,days:Array.isArray(h.days)?h.days:[],target:Math.min(7,Math.max(1,+h.target||7))}))
   s.meds=s.meds.map((m:any)=>({...m,taken:Array.isArray(m.taken)?m.taken:[]}))
+  s.wardrobe=s.wardrobe.map((w:any)=>({
+    id:String(w.id||uid()),
+    name:String(w.name||'لباس'),
+    cat:['top','bottom','dress','outer','shoes','bag','acc'].includes(w.cat)?w.cat:'top',
+    color:String(w.color||'مشکی'),
+    season:['all','spring','summer','autumn','winter'].includes(w.season)?w.season:'all',
+    occasion:String(w.occasion||'روزمره و کژوال'),
+    brand:String(w.brand||''),
+    notes:String(w.notes||''),
+    img:typeof w.img==='string'&&w.img?w.img:undefined,
+    fav:!!w.fav,
+    wears:Math.max(0,+w.wears||0),
+    lastWorn:typeof w.lastWorn==='string'?w.lastWorn:undefined,
+  }))
+  s.outfits=s.outfits.map((f:any)=>({
+    id:String(f.id||uid()),
+    name:String(f.name||'ست بدون نام'),
+    itemIds:Array.isArray(f.itemIds)?f.itemIds.filter((x:any)=>typeof x==='string'):[],
+    occasion:String(f.occasion||'روزمره و کژوال'),
+    season:['all','spring','summer','autumn','winter'].includes(f.season)?f.season:'all',
+    notes:String(f.notes||''),
+    fav:!!f.fav,
+    wears:Math.max(0,+f.wears||0),
+    lastWorn:typeof f.lastWorn==='string'?f.lastWorn:undefined,
+    createdAt:String(f.createdAt||''),
+  }))
   {const lf:any=s.life&&typeof s.life==='object'?s.life:{};s.life={name:typeof lf.name==='string'?lf.name:'',applied:!!lf.applied,goals:Array.isArray(lf.goals)?lf.goals.filter((x:any)=>x&&typeof x==='object'):[],pipe:(Array.isArray(lf.pipe)?lf.pipe.filter((x:any)=>x&&typeof x==='object'):[]).map((p:any)=>({...p,docs:Array.isArray(p.docs)?p.docs.filter((d:any)=>d&&typeof d==='object'):[]})),papers:Array.isArray(lf.papers)?lf.papers.filter((x:any)=>x&&typeof x==='object'):[],refl:lf.refl&&typeof lf.refl==='object'&&!Array.isArray(lf.refl)?lf.refl:{},learn:lf.learn&&typeof lf.learn==='object'&&!Array.isArray(lf.learn)?lf.learn:{},errors:Array.isArray(lf.errors)?lf.errors.filter((x:any)=>x&&typeof x==='object'):[],body:Array.isArray(lf.body)?lf.body.filter((x:any)=>x&&typeof x==='object'&&isFinite(+x.waist)):[]}}
   s.txs=s.txs.filter((x:any)=>typeof x.amount==='number'&&isFinite(x.amount))
   s.weights=s.weights.filter((x:any)=>typeof x.kg==='number'&&isFinite(x.kg))

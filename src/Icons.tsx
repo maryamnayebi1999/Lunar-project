@@ -676,6 +676,17 @@ export const ICONS: Record<string, () => JSX.Element> = {
       <Sp x={51} y={13} r={4.6} />
     </g>
   ),
+  wardrobe: () => (
+    <g {...O}>
+      <path d="M32 10 C32 6.5 36.5 6.5 36.5 9.5 C36.5 12 32 13 32 15.5" fill="none" stroke="url(#icGold)" strokeWidth="2.8" />
+      <path d="M11 25 L32 15.5 L53 25 L48 29 L32 21 L16 29 Z" fill="url(#icGold)" />
+      <path d="M24 22 L32 29 L40 22 L44 31 L39 36 L52 57 H12 L25 36 L20 31 Z" fill="url(#icP)" />
+      <path d="M25 36 H39" {...G} strokeWidth="2" />
+      <Glint d="M22 45 L18 52" />
+      <Sp x={52} y={15} r={4.8} />
+      <Sp x={12} y={19} r={3.4} />
+    </g>
+  ),
 }
 
 export const ICON_KEYS: [string, string][] = [
@@ -687,7 +698,7 @@ export const ICON_KEYS: [string, string][] = [
   ['hourglass', 'ساعت شنی'], ['candle', 'شمع'], ['tomato', 'پومودورو'], ['chart', 'نمودار'],
   ['planet', 'سیاره'], ['flower', 'گل چرخه'], ['sakura', 'شکوفه تمرکز'], ['cinema', 'لونارفلیکس'],
   ['coin', 'سکه ماه'], ['trophy', 'جام نشان‌ها'], ['quest', 'شمشیر ماجراجویی'], ['home', 'خانه جادویی'],
-  ['water', 'قطره آب'], ['breath', 'تنفس آرام'],
+  ['water', 'قطره آب'], ['breath', 'تنفس آرام'], ['wardrobe', 'کمد لباس'],
 ]
 
 export const iconOf = (zone: string, sub: string): string => {
@@ -697,7 +708,7 @@ export const iconOf = (zone: string, sub: string): string => {
     goals: 'crystal', products: 'potion', am: 'sun', pm: 'moon', skin: 'mirror', inspo: 'frame',
     wish: 'gem', reorder: 'cauldron', expiry: 'hourglass', timer: zone === 'workspace' ? 'tomato' : 'candle',
     sleep: 'moon', mood: 'mood', cycle: 'flower', report: 'chart', world: 'sakura', pomo: 'tomato',
-    ai: 'crystal', hair: 'flower', academy: 'openbook',
+    ai: 'crystal', hair: 'flower', academy: 'openbook', wardrobe: 'wardrobe',
   }
   return m[sub] || 'butterfly'
 }
@@ -707,7 +718,7 @@ export const menuIconKey = (id: string): string => {
     universe: 'planet', journal: 'bookdeco', calendar: 'calendar', widgets: 'widgets', habits: 'habits',
     lists: 'lists', companion: 'moon', quest: 'quest', player: 'music', review: 'review', achievements: 'trophy',
     study: 'bookdeco', workspace: 'desk', focusroom: 'sakura', pomo: 'tomato', library: 'books', goals: 'goal',
-    sleep: 'candle', cycle: 'flower', beauty: 'mirror', health: 'health', insights: 'insights',
+    sleep: 'candle', cycle: 'flower', beauty: 'mirror', wardrobe: 'wardrobe', health: 'health', insights: 'insights',
     finance: 'coin', cinema: 'cinema', stickers: 'star', rest: 'candle',
     tour: 'compass', settings: 'gear', hot: 'edit',
     home: 'home', all: 'dockmenu', music: 'music', soundon: 'soundon', soundoff: 'soundoff',

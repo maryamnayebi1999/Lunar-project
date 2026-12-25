@@ -8,7 +8,7 @@ const __filename = fileURLToPath(import.meta.url)
 const __dirname = path.dirname(__filename)
 
 const app = express()
-app.use(express.json({ limit: '1mb' }))
+app.use(express.json({ limit: '4mb' }))
 
 const PORT = Number(process.env.PORT) || 3000
 const isProd = process.env.NODE_ENV === 'production' && fs.existsSync(path.join(__dirname, 'dist', 'index.html'))
@@ -1083,6 +1083,288 @@ app.post('/api/beauty/web', async (req, res) => {
   } catch (err) {
     console.error('[Beauty Web error]', err)
     res.status(502).json({ error: 'ارتباط با پایگاه دادهٔ محصولات برقرار نشد.' })
+  }
+})
+
+const WARDROBE_ANALYZE_SCHEMA = {
+  type: 'object',
+  properties: {
+    name: { type: 'string', description: 'نام کوتاه و دقیق لباس به فارسی (مثلاً: کت بلیزر مشکی کمرکرستی)' },
+    cat: { type: 'string', enum: ['top', 'bottom', 'dress', 'outer', 'shoes', 'bag', 'acc'] },
+    color: { type: 'string', description: 'رنگ اصلی به فارسی (مثلاً: مشکی، بژ / کرم، سفید / شیری، زرشکی / شرابی، سرمه‌ای، طوسی / نوک‌مدادی، قهوه‌ای / شکلاتی، زمردی / سبز یشمی، بنفش / یاسی، صورتی / رز، آبی جین، طلایی / شتری)' },
+    season: { type: 'string', enum: ['all', 'spring', 'summer', 'autumn', 'winter'] },
+    occasion: { type: 'string', description: 'مناسبت مثل روزمره و کژوال، بیمارستان و شیفت، کلینیک زیبایی (شیک)، دانشگاه و ارائه، دارک آکادمیا، مهمانی و رسمی، ورزش و پیاده‌روی، سفر' },
+    brand: { type: 'string', description: 'برند در صورت تشخیص یا خالی' },
+    notes: { type: 'string', description: 'توضیح جنس، برش و یک پیشنهاد ست‌کردن کوتاه به فارسی' },
+  },
+  required: ['name', 'cat', 'color', 'season', 'occasion', 'notes'],
+}
+
+app.post('/api/wardrobe/analyze', async (req, res) => {
+  const ai = getAiClient()
+  if (!ai) {
+    res.status(503).json({
+      error: 'کلید هوش مصنوعی (GEMINI_API_KEY) تنظیم نشده است. برای تحلیل خودکار عکس لباس، کلید را در Settings > Secrets بررسی کنید.',
+      code: 'MISSING_KEY',
+    })
+    return
+  }
+
+  const imageBase64 = typeof req.body?.imageBase64 === 'string' ? req.body.imageBase64.trim() : ''
+  const mimeTypeRaw = sanitizeText(req.body?.mimeType, 40).toLowerCase()
+  const mimeType = ['image/jpeg', 'image/png', 'image/webp', 'image/gif'].includes(mimeTypeRaw)
+    ? mimeTypeRaw
+    : 'image/jpeg'
+  const hint = sanitizeText(req.body?.hint, 200)
+
+  if (!imageBase64 || imageBase64.length > 3_500_000) {
+    res.status(400).json({ error: 'عکس معتبر برای تحلیل ارسال نشد.' })
+    return
+  }
+
+  const prompt = `این عکس یک آیتم پوشاک از کمد لباس دکتر رویا است.${hint ? ` راهنمای کاربر: «${hint}».` : ''}
+لطفاً لباس را دقیق بررسی کن و اطلاعاتش را به فارسی شیک و دقیق تشخیص بده:
+- cat باید یکی از این موارد باشد:
+  top (بالاتنه/شومیز/تی‌شرت/بافت)، bottom (شلوار/دامن)، dress (پیراهن/سرهمی/ست یکسره)، outer (مانتو/کت/بارانی/پالتو)، shoes (کفش/بوت/کتانی)، bag (کیف)، acc (شال/روسری/کمربند/عینک/اکسسوری).
+- season یکی از all، spring، summer، autumn، winter.
+- در notes جنس/فرم و ۲ ایدهٔ کوتاه برای ست‌کردن بنویس.`
+
+  try {
+    const interaction = await ai.interactions.create({
+      model: 'gemini-helium',
+      input: [
+        { type: 'image', mime_type: mimeType, data: imageBase64 },
+        { type: 'text', text: prompt },
+      ],
+      system_instruction: 'تو استایلیست دقیق و چشم‌تیزبین مد و لباس هستی. فقط مشخصات واقعی دیده‌شده در تصویر را برگردان.',
+      generation_config: { thinking_level: 'low' },
+      response_format: {
+        type: 'text',
+        mime_type: 'application/json',
+        schema: WARDROBE_ANALYZE_SCHEMA,
+      },
+      store: false,
+    })
+
+    const parsed = extractJsonObject(interaction.output_text || '')
+    if (!parsed) {
+      res.status(502).json({ error: 'پاسخ تحلیل عکس خوانا نبود. دوباره تلاش کنید.' })
+      return
+    }
+
+    const catRaw = String(parsed.cat || 'top')
+    const seasonRaw = String(parsed.season || 'all')
+    res.json({
+      name: String(parsed.name || 'لباس جدید').trim().slice(0, 80),
+      cat: ['top', 'bottom', 'dress', 'outer', 'shoes', 'bag', 'acc'].includes(catRaw) ? catRaw : 'top',
+      color: String(parsed.color || 'مشکی').trim().slice(0, 40),
+      season: ['all', 'spring', 'summer', 'autumn', 'winter'].includes(seasonRaw) ? seasonRaw : 'all',
+      occasion: String(parsed.occasion || 'روزمره و کژوال').trim().slice(0, 60),
+      brand: String(parsed.brand || '').trim().slice(0, 40),
+      notes: String(parsed.notes || '').trim().slice(0, 260),
+    })
+  } catch (err: unknown) {
+    const mapped = mapAiError(err)
+    console.error('[Wardrobe Analyze error]', mapped.status, err)
+    res.status(mapped.status).json({ error: mapped.message })
+  }
+})
+
+app.post('/api/wardrobe/search', async (req, res) => {
+  const ai = getAiClient()
+  if (!ai) {
+    res.status(503).json({
+      error: 'کلید هوش مصنوعی (GEMINI_API_KEY) تنظیم نشده است. برای سرچ زندهٔ اینترنت در مد و استایل، کلید را در Settings > Secrets فعال کنید.',
+      code: 'MISSING_KEY',
+    })
+    return
+  }
+
+  const query = sanitizeText(req.body?.query, 280)
+  const season = sanitizeText(req.body?.season, 40)
+  const occasion = sanitizeText(req.body?.occasion, 60)
+
+  if (!query) {
+    res.status(400).json({ error: 'لطفاً موضوع، رنگ، سبک یا آیتم مورد نظرت را برای جست‌وجو بنویس.' })
+    return
+  }
+
+  const prompt = `با جست‌وجوی واقعی اینترنت دربارهٔ مد، ترندها، ترکیب رنگ و ایده‌های استایل برای موضوع زیر اطلاعات کاربردی پیدا کن:
+موضوع: «${query}»${season ? ` | فصل: ${season}` : ''}${occasion ? ` | موقعیت: ${occasion}` : ''}
+
+پاسخ را حتماً به‌صورت یک شیء JSON معتبر بدون متن اضافه به زبان فارسی برگردان:
+{
+  "summary": "جمع‌بندی الهام‌بخش، ترند روز و نکات کلیدی تناسب اندام/رنگ برای قد ۱۶۴ سانتی‌متر (۲ تا ۳ جمله)",
+  "ideas": [
+    {
+      "title": "نام آیتم یا عنوان ایدهٔ استایل",
+      "cat": "top | bottom | dress | outer | shoes | bag | acc",
+      "color": "رنگ پیشنهادی مثل بژ / کرم یا زرشکی / شرابی یا مشکی",
+      "occasion": "موقعیت مناسب",
+      "season": "all | spring | summer | autumn | winter",
+      "description": "توضیح برش، پارچه و دلیل جذابیت در استایل (۱ تا ۲ جمله)",
+      "pairingTip": "با چه آیتم‌هایی و چه اکسسوری/کفشی زیباتر ست می‌شود"
+    }
+  ]
+}
+حداکثر ۵ ایدهٔ متنوع و واقعی پیشنهاد بده.`
+
+  try {
+    const interaction = await ai.interactions.create({
+      model: 'gemini-helium',
+      input: prompt,
+      system_instruction:
+        'تو مشاور مد و استایل شخصی دکتر رویا (پزشک عمومی و فعال حوزهٔ زیبایی، علاقه‌مند به استایل شیک، مینیمال و Dark Academia، با پوشش لایه‌ای و مانتو/کت در ایران یا استایل بین‌المللی برای کنفرانس و سفر) هستی. با جست‌وجوی واقعی اینترنت ترندهای معتبر، ترکیب رنگ‌های شیک و آیتم‌های کپسولی کاربردی را معرفی کن.',
+      tools: [{ type: 'google_search' }],
+      generation_config: { thinking_level: 'low' },
+      store: false,
+    })
+
+    const sources = extractCitations(interaction)
+    const raw = (interaction.output_text || '').trim()
+    const parsed = extractJsonObject(raw)
+    const rawIdeas = Array.isArray(parsed?.ideas) ? parsed.ideas : []
+    const ideas = rawIdeas.slice(0, 6).map((row: unknown) => {
+      const it = (row && typeof row === 'object' ? row : {}) as Record<string, unknown>
+      const catRaw = String(it.cat || 'outer')
+      const seasonRaw = String(it.season || 'all')
+      return {
+        title: String(it.title || '').trim(),
+        cat: ['top', 'bottom', 'dress', 'outer', 'shoes', 'bag', 'acc'].includes(catRaw) ? catRaw : 'outer',
+        color: String(it.color || 'مشکی').trim(),
+        occasion: String(it.occasion || occasion || 'روزمره و کژوال').trim(),
+        season: ['all', 'spring', 'summer', 'autumn', 'winter'].includes(seasonRaw) ? seasonRaw : 'all',
+        description: String(it.description || '').trim(),
+        pairingTip: String(it.pairingTip || '').trim(),
+      }
+    }).filter((x) => x.title.length > 0)
+
+    res.json({
+      summary: String(parsed?.summary || '').trim(),
+      ideas,
+      rawText: ideas.length ? '' : raw,
+      sources,
+    })
+  } catch (err: unknown) {
+    const mapped = mapAiError(err)
+    console.error('[Wardrobe Search error]', mapped.status, err)
+    res.status(mapped.status).json({ error: mapped.message })
+  }
+})
+
+const WARDROBE_STYLIST_SCHEMA = {
+  type: 'object',
+  properties: {
+    reply: { type: 'string', description: 'پاسخ گرم، تخصصی و شیک استایلیست به فارسی' },
+    outfitName: { type: 'string', description: 'نام پیشنهادی جذاب برای این ست' },
+    occasion: { type: 'string', description: 'مناسبت مثل روزمره و کژوال، کلینیک زیبایی (شیک)، بیمارستان و شیفت، دانشگاه و ارائه، دارک آکادمیا، مهمانی و رسمی، ورزش و پیاده‌روی، سفر' },
+    recommendedItemIds: {
+      type: 'array',
+      items: { type: 'string' },
+      description: 'فقط شناسه‌های واقعی (id) از کمد لباس کاربر که برای این ست انتخاب شده‌اند',
+    },
+    stylingTips: {
+      type: 'array',
+      items: { type: 'string' },
+      description: '۲ تا ۴ نکتهٔ کوتاه دربارهٔ تناسب رنگ، آرایش/مو یا جزئیات ست‌کردن',
+    },
+    missingPieceSuggestion: { type: 'string', description: 'اگر کمد برای این ست یک قطعه کم دارد، یک پیشنهاد دقیق و غیرتکراری بنویس' },
+  },
+  required: ['reply', 'recommendedItemIds', 'stylingTips'],
+}
+
+app.post('/api/wardrobe/stylist', async (req, res) => {
+  const ai = getAiClient()
+  if (!ai) {
+    res.status(503).json({
+      error: 'کلید هوش مصنوعی (GEMINI_API_KEY) تنظیم نشده است. برای گفت‌وگو با دستیار استایلیست، کلید را در Settings > Secrets بررسی کنید.',
+      code: 'MISSING_KEY',
+    })
+    return
+  }
+
+  const message = sanitizeText(req.body?.message, 1500)
+  const occasion = sanitizeText(req.body?.occasion, 80)
+  const weather = sanitizeText(req.body?.weather, 80)
+  const items = Array.isArray(req.body?.items) ? req.body.items.slice(0, 45) : []
+  const validIds = new Set(
+    items
+      .filter((x: unknown): x is { id: string } => Boolean(x && typeof x === 'object' && typeof (x as { id?: unknown }).id === 'string'))
+      .map((x: { id: string }) => x.id)
+  )
+
+  const imageBase64 = typeof req.body?.imageBase64 === 'string' ? req.body.imageBase64.trim() : ''
+  const mimeTypeRaw = sanitizeText(req.body?.mimeType, 40).toLowerCase()
+  const mimeType = ['image/jpeg', 'image/png', 'image/webp', 'image/gif'].includes(mimeTypeRaw)
+    ? mimeTypeRaw
+    : 'image/jpeg'
+
+  if (!message && !imageBase64) {
+    res.status(400).json({ error: 'لطفاً درخواست یا پرسش استایل خودت را بنویس.' })
+    return
+  }
+
+  const closetJson = JSON.stringify(items).slice(0, 8000)
+  const textPrompt = `درخواست کاربر: «${message || 'لطفاً با توجه به این عکس و لباس‌های کمدم یک ست شیک پیشنهاد بده'}»
+موقعیت: ${occasion || 'مشخص‌نشده'} | آب‌وهوا/فصل: ${weather || 'مشخص‌نشده'}
+
+آیتم‌های موجود در کمد لباس رویا (فقط از این idها در recommendedItemIds استفاده کن):
+${closetJson}`
+
+  const inputPayload =
+    imageBase64 && imageBase64.length <= 3_500_000
+      ? [
+          { type: 'image' as const, mime_type: mimeType, data: imageBase64 },
+          { type: 'text' as const, text: textPrompt },
+        ]
+      : textPrompt
+
+  try {
+    const interaction = await ai.interactions.create({
+      model: 'gemini-helium',
+      input: inputPayload as never,
+      system_instruction:
+        'تو «استایلیست شخصی ماه» در LUNAR برای دکتر رویا (پزشک عمومی و زیبایی، قد ۱۶۴ سانتی‌متر، علاقه‌مند به استایل شیک و مینیمال، Dark Academia در کلینیک زیبایی، استایل آکادمیک برای مصاحبه/کنفرانس و پوشش لایه‌ای زیبا در ایران) هستی. اگر لباسی در کمدش موجود است، حتماً شناسه‌های دقیق همان لباس‌ها را در recommendedItemIds برگردان تا کاربر با یک کلیک ست را روی بورد بچیند. اگر کمد خالی یا ناقص است، باز هم پاسخ کامل و حرفه‌ای بده و کمبود را در missingPieceSuggestion پیشنهاد کن.',
+      generation_config: { thinking_level: 'low' },
+      response_format: {
+        type: 'text',
+        mime_type: 'application/json',
+        schema: WARDROBE_STYLIST_SCHEMA,
+      },
+      store: false,
+    })
+
+    const parsed = extractJsonObject(interaction.output_text || '')
+    if (!parsed) {
+      res.json({
+        reply: (interaction.output_text || '').trim() || 'پاسخی دریافت نشد.',
+        outfitName: '',
+        occasion: occasion || '',
+        recommendedItemIds: [],
+        stylingTips: [],
+        missingPieceSuggestion: '',
+      })
+      return
+    }
+
+    const recIds = Array.isArray(parsed.recommendedItemIds)
+      ? parsed.recommendedItemIds.filter((id): id is string => typeof id === 'string' && validIds.has(id))
+      : []
+
+    res.json({
+      reply: String(parsed.reply || '').trim(),
+      outfitName: String(parsed.outfitName || '').trim(),
+      occasion: String(parsed.occasion || occasion || 'روزمره و کژوال').trim(),
+      recommendedItemIds: recIds,
+      stylingTips: Array.isArray(parsed.stylingTips)
+        ? parsed.stylingTips.filter((t): t is string => typeof t === 'string' && t.trim().length > 0).slice(0, 5)
+        : [],
+      missingPieceSuggestion: String(parsed.missingPieceSuggestion || '').trim(),
+    })
+  } catch (err: unknown) {
+    const mapped = mapAiError(err)
+    console.error('[Wardrobe Stylist error]', mapped.status, err)
+    res.status(mapped.status).json({ error: mapped.message })
   }
 })
 

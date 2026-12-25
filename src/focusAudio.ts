@@ -54,13 +54,18 @@ export class FocusAudioEngine {
   private muted = false
 
   private ensure() {
-    if (this.started && this.ctx) {
-      if (this.ctx.state === 'suspended') void this.ctx.resume()
-      return
+    if (this.ctx) {
+      if (this.ctx.state === 'suspended') {
+        void this.ctx.resume().catch(() => {})
+      }
+      if (this.started) return
     }
     const AC = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext
     if (!AC) return
     const ctx = new AC()
+    if (ctx.state === 'suspended') {
+      void ctx.resume().catch(() => {})
+    }
     const master = ctx.createGain()
     master.gain.value = this.muted ? 0 : 0.9
     master.connect(ctx.destination)

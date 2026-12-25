@@ -1,4 +1,4 @@
-name: Deploy
+name: Deploy LUNAR Life OS to GitHub Pages
 
 on:
   push:
