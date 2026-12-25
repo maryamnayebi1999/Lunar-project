@@ -1,0 +1,103 @@
+import { useState } from 'react'
+import { Res, loadKeys, searchBooks, searchMovies, searchBeauty, toData } from './online'
+
+export default function OnlineLookup({
+  kind,
+  onPick,
+}: {
+  kind: 'book' | 'movie' | 'beauty'
+  onPick: (r: Res) => void
+}) {
+  const [q, setQ] = useState('')
+  const [res, setRes] = useState<Res[] | null>(null)
+  const [busy, setBusy] = useState('')
+  const [err, setErr] = useState('')
+
+  const run = async () => {
+    const v = q.trim()
+    if (!v) return
+    setBusy('s')
+    setErr('')
+    setRes(null)
+    try {
+      const keys = loadKeys()
+      const r =
+        kind === 'book'
+          ? await searchBooks(v, keys)
+          : kind === 'movie'
+            ? await searchMovies(v, keys)
+            : await searchBeauty(v)
+      setRes(r)
+      if (!r.length) setErr('چیزی پیدا نشد؛ نام را کامل‌تر یا انگلیسی بنویس.')
+    } catch {
+      setErr('اتصال به اینترنت یا سرویس برقرار نشد.')
+    } finally {
+      setBusy('')
+    }
+  }
+
+  const pick = async (r: Res) => {
+    setBusy(r.id)
+    const cover = await toData(r.cover)
+    onPick({ ...r, cover })
+    setBusy('')
+    setRes(null)
+    setQ('')
+  }
+
+  return (
+    <div className="olk">
+      <div className="olh">
+        <b>
+          🔎 جست‌وجوی سریع {kind === 'book' ? 'کتاب' : kind === 'movie' ? 'فیلم و سریال' : 'محصول آرایشی'}
+        </b>
+        <small className="muted">منابع آزاد وب</small>
+      </div>
+      <form
+        className="olf"
+        onSubmit={(e) => {
+          e.preventDefault()
+          void run()
+        }}
+      >
+        <input
+          value={q}
+          onChange={(e) => setQ(e.target.value)}
+          placeholder={
+            kind === 'book'
+              ? 'نام کتاب یا نویسنده (فارسی یا انگلیسی)'
+              : kind === 'movie'
+                ? 'نام فیلم یا سریال (انگلیسی دقیق‌تر است)'
+                : 'نام و برند محصول (انگلیسی، مثلاً The Ordinary serum)'
+          }
+          enterKeyHint="search"
+        />
+        <button type="submit" disabled={!q.trim() || busy === 's'}>
+          {busy === 's' ? '…' : 'جست‌وجو'}
+        </button>
+      </form>
+      {err && <small className="olerr">{err}</small>}
+      {res && res.length > 0 && (
+        <div className="olres">
+          {res.map((r) => (
+            <div className="olc" key={r.id}>
+              {r.cover ? (
+                <img src={r.cover} alt={r.title} loading="lazy" referrerPolicy="no-referrer" />
+              ) : (
+                <span className="olno">{kind === 'book' ? '📕' : kind === 'movie' ? '🎬' : '🧴'}</span>
+              )}
+              <div className="olt">
+                <b>{r.title}</b>
+                <small>{[r.sub, r.year, r.pages ? r.pages + ' ص' : ''].filter(Boolean).join(' · ')}</small>
+                <small className="muted">{r.src}</small>
+              </div>
+              <button type="button" onClick={() => void pick(r)} disabled={!!busy}>
+                {busy === r.id ? '…' : '✅ استفاده'}
+              </button>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  )
+}

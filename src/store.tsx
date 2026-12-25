@@ -1,0 +1,92 @@
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, ReactNode } from 'react'
+export type Book={id:string;title:string;author:string;category:string;status:'toread'|'reading'|'done';progress:number;fav:boolean;notes:string;cover?:string;photo?:string;pages?:number;page?:number;readMin?:number;startDate?:string;endDate?:string;rating?:number}
+export type Task={id:string;title:string;cat:string;date:string;mins:number;prio:1|2|3;done:boolean;start?:string;end?:string;repeat?:'none'|'daily'|'weekly';doneDates?:string[]}
+export type Product={id:string;name:string;brand:string;cat:string;skin:string;actives:string;howto:string;fav:boolean;notes:string;img?:string}
+export type Routine={id:string;name:string;when:'am'|'pm';items:string[]}
+export type Journal={id:string;date:string;mood:string;energy:number;gratitude:string;wins:string[];hard:string;text:string;memory:string}
+export type Rest={date:string;sleep:number;quality:number;mood:number;energy:number;note:string}
+export type Cycle={id:string;start:string;end:string}
+export type CycleLog={flow:number;pain:number;mood:string;symptoms:string[];energy:number;sleep:number;appetite:string;note:string}
+export type Session={id:string;date:string;mins:number;task?:string;at?:number;note?:string;ink?:string}
+export type Reminder={id:string;title:string;date:string;time:string;on:boolean;kind:string}
+export type Step={id:string;title:string;done:boolean}
+export type Goal={id:string;title:string;area:string;target:number;progress:number;due:string;steps:Step[]}
+export type Placed={id:string;src:string;kind:'emoji'|'img'|'text';frame?:boolean;x:number;y:number;size:number;rot:number;z:number}
+export type Custom={id:string;src:string;name:string}
+export type Box={x:number;y:number;w:number;h:number}
+export type Tx={id:string;date:string;type:'in'|'out';amount:number;cat:string;note:string}
+export type Saving={id:string;title:string;emoji:string;target:number;saved:number}
+export type Sub={id:string;name:string;amount:number;day:number;cat:string}
+export type Debt={id:string;who:string;amount:number;paid:number;dir:'owe'|'owed';note:string}
+export type Media={id:string;title:string;kind:'movie'|'series';year:string;genre:string;status:'want'|'watching'|'done';rating:number;ep:number;total:number;notes:string;blurb:string;fav:boolean;poster?:string}
+export type Habit={id:string;name:string;emoji:string;target:number;days:string[]}
+export type ListT={id:string;title:string;emoji:string;items:{id:string;text:string;done:boolean}[]}
+export type LifeGoal={id:string;area:string;title:string;status:'current'|'done'|'paused'|'future'|'unconfirmed';hz:string;note:string}
+export type Pipe={id:string;kind:string;title:string;place:string;deadline:string;funded:boolean;stage:string;docs:{k:string;done:boolean}[]}
+export type Paper={id:string;title:string;status:'toread'|'reading'|'read';note:string}
+export type Refl={w:string[];o:string;t:string}
+export type Err={id:string;topic:string;text:string;date:string}
+export type Body={id:string;date:string;waist:number;hip:number;arm:number;thigh:number}
+export type Life={name:string;applied:boolean;goals:LifeGoal[];pipe:Pipe[];papers:Paper[];refl:Record<string,Refl>;learn:Record<string,string>;errors:Err[];body:Body[]}
+export type Weight={id:string;date:string;kg:number}
+export type Workout={id:string;date:string;type:string;mins:number}
+export type Med={id:string;name:string;dose:string;taken:string[]}
+export interface Settings{morning:string;evening:string;lang:'fa'|'en';theme:'purple'|'rose'|'midnight';mode:'auto'|'light'|'dark';quietFrom:string;quietTo:string;notify:boolean;scheduled:boolean}
+export interface State{books:Book[];tasks:Task[];products:Product[];routines:Routine[];routineLog:Record<string,string[]>;journal:Journal[];rest:Rest[];cycles:Cycle[];cycleLogs:Record<string,CycleLog>;sessions:Session[];reminders:Reminder[];placed:Record<string,Placed[]>;favStickers:string[];customStickers:Custom[];goals:Goal[];readLog:Record<string,number>;dayNotes:Record<string,string>;notified:Record<string,boolean>;hot:Record<string,Box>;ink:Record<string,string>;txs:Tx[];budgets:Record<string,number>;savings:Saving[];subs:Sub[];debts:Debt[];media:Media[];habits:Habit[];lists:ListT[];weights:Weight[];workouts:Workout[];meds:Med[];life:Life;settings:Settings}
+export const empty:State={books:[],tasks:[],products:[],routines:[{id:'am',name:'روتین صبح',when:'am',items:[]},{id:'pm',name:'روتین شب',when:'pm',items:[]}],routineLog:{},journal:[],rest:[],cycles:[],cycleLogs:{},sessions:[],reminders:[],placed:{},favStickers:[],customStickers:[],goals:[],readLog:{},dayNotes:{},notified:{},hot:{},ink:{},txs:[],budgets:{},savings:[],subs:[],debts:[],media:[],habits:[],lists:[],weights:[],workouts:[],meds:[],life:{name:'',applied:false,goals:[],pipe:[],papers:[],refl:{},learn:{},errors:[],body:[]},settings:{morning:'08:00',evening:'21:00',lang:'fa',theme:'purple',mode:'auto',quietFrom:'22:30',quietTo:'07:00',notify:false,scheduled:true}}
+const KEY='lunar-v1'
+function norm(o:any):State{
+  const base:any=o&&typeof o==='object'&&!Array.isArray(o)?o:{}
+  const s:any={...empty,...base}
+  for(const k of Object.keys(empty)){
+    const d:any=(empty as any)[k];const v=s[k]
+    if(Array.isArray(d))s[k]=Array.isArray(v)?v.filter((x:any)=>x&&typeof x==='object'):[]
+    else if(d&&typeof d==='object'&&(!v||typeof v!=='object'||Array.isArray(v)))s[k]=JSON.parse(JSON.stringify(d))
+  }
+  s.settings={...empty.settings,...(base.settings&&typeof base.settings==='object'?base.settings:{})}
+  if(!['auto','light','dark'].includes(s.settings.mode))s.settings.mode='auto'
+  if(!['purple','rose','midnight'].includes(s.settings.theme))s.settings.theme='purple'
+  if(s.settings.lang!=='fa'&&s.settings.lang!=='en')s.settings.lang='fa'
+  s.routines=s.routines.map((r:any)=>({...r,items:Array.isArray(r.items)?r.items.filter((i:any)=>typeof i==='string'):[]}))
+  for(const [id,name] of [['am','روتین صبح'],['pm','روتین شب']])if(!s.routines.some((r:any)=>r.id===id))s.routines.push({id,name,when:id,items:[]})
+  s.journal=s.journal.map((j:any)=>({id:j.id,date:j.date,mood:j.mood||'',energy:j.energy||3,gratitude:j.gratitude||'',wins:Array.isArray(j.wins)?j.wins:['','',''],hard:j.hard||'',text:j.text||'',memory:j.memory||''}))
+  s.reminders=s.reminders.map((r:any)=>({...r,kind:r.kind||'general'}))
+  s.goals=s.goals.map((g:any)=>({...g,steps:Array.isArray(g.steps)?g.steps.filter((x:any)=>x&&typeof x==='object'):[]}))
+  s.lists=s.lists.map((l:any)=>({...l,items:Array.isArray(l.items)?l.items.filter((x:any)=>x&&typeof x==='object'):[]}))
+  s.habits=s.habits.map((h:any)=>({...h,days:Array.isArray(h.days)?h.days:[],target:Math.min(7,Math.max(1,+h.target||7))}))
+  s.meds=s.meds.map((m:any)=>({...m,taken:Array.isArray(m.taken)?m.taken:[]}))
+  {const lf:any=s.life&&typeof s.life==='object'?s.life:{};s.life={name:typeof lf.name==='string'?lf.name:'',applied:!!lf.applied,goals:Array.isArray(lf.goals)?lf.goals.filter((x:any)=>x&&typeof x==='object'):[],pipe:(Array.isArray(lf.pipe)?lf.pipe.filter((x:any)=>x&&typeof x==='object'):[]).map((p:any)=>({...p,docs:Array.isArray(p.docs)?p.docs.filter((d:any)=>d&&typeof d==='object'):[]})),papers:Array.isArray(lf.papers)?lf.papers.filter((x:any)=>x&&typeof x==='object'):[],refl:lf.refl&&typeof lf.refl==='object'&&!Array.isArray(lf.refl)?lf.refl:{},learn:lf.learn&&typeof lf.learn==='object'&&!Array.isArray(lf.learn)?lf.learn:{},errors:Array.isArray(lf.errors)?lf.errors.filter((x:any)=>x&&typeof x==='object'):[],body:Array.isArray(lf.body)?lf.body.filter((x:any)=>x&&typeof x==='object'&&isFinite(+x.waist)):[]}}
+  s.txs=s.txs.filter((x:any)=>typeof x.amount==='number'&&isFinite(x.amount))
+  s.weights=s.weights.filter((x:any)=>typeof x.kg==='number'&&isFinite(x.kg))
+  s.savings=s.savings.filter((x:any)=>+x.target>0)
+  s.debts=s.debts.filter((x:any)=>+x.amount>0)
+  s.tasks=s.tasks.map((k:any)=>({...k,doneDates:Array.isArray(k.doneDates)?k.doneDates:undefined}))
+  return s as State}
+function load():State{try{const r=localStorage.getItem(KEY);if(r)return norm(JSON.parse(r))}catch(e){console.error(e)}return empty}
+export const uid=()=>Math.random().toString(36).slice(2,10)
+const Ctx=createContext<{s:State;set:(f:(s:State)=>State)=>void}>(null as any)
+let quotaWarned=false
+export function Provider({children}:{children:ReactNode}){
+  const[s,setS]=useState<State>(load)
+  const set=useCallback((f:(s:State)=>State)=>setS(f),[])
+  const latest=useRef(s);latest.current=s
+  const timer=useRef(0)
+  const flush=useCallback(()=>{try{localStorage.setItem(KEY,JSON.stringify(latest.current));quotaWarned=false}catch(e){if(!quotaWarned){quotaWarned=true;alert('حافظهٔ مرورگر پر است و آخرین تغییرات ذخیره نشد. از تنظیمات پشتیبان بگیرید و عکس‌ها یا نقاشی‌های سنگین را حذف کنید.')}}},[])
+  useEffect(()=>{window.clearTimeout(timer.current);timer.current=window.setTimeout(flush,500)},[s,flush])
+  useEffect(()=>{const hide=()=>{if(document.visibilityState==='hidden')flush()};window.addEventListener('pagehide',flush);document.addEventListener('visibilitychange',hide);return()=>{window.removeEventListener('pagehide',flush);document.removeEventListener('visibilitychange',hide)}},[flush])
+  const value=useMemo(()=>({s,set}),[s,set])
+  return <Ctx.Provider value={value}>{children}</Ctx.Provider>
+}
+export const useS=()=>useContext(Ctx)
+export const useL=()=>{const{s}=useS();return (fa:string,en:string)=>s.settings.lang==='fa'?fa:en}
+export function exportJson(s:State){try{localStorage.setItem('lunar-lastbackup',String(Date.now()))}catch{}
+  const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([JSON.stringify(s,null,2)],{type:'application/json'}));a.download='lunar-backup.json';a.click()}
+export function validate(o:any):State|null{if(!o||typeof o!=='object'||!Array.isArray(o.tasks)||!Array.isArray(o.books))return null;return norm(o)}
+export function occurs(t:Task,iso:string,dn:(s:string)=>number):boolean{
+  if(t.date===iso)return true
+  if(!t.repeat||t.repeat==='none'||iso<t.date)return false
+  if(t.repeat==='daily')return true
+  return (dn(iso)-dn(t.date))%7===0}
+export const isDoneOn=(t:Task,iso:string)=>t.repeat&&t.repeat!=='none'?(t.doneDates||[]).includes(iso):t.done
+export function Tabs({items,v,on}:{items:[string,string][];v:string;on:(s:string)=>void}){
+  return <div className="tabs">{items.map(([k,l])=><button key={k} className={v===k?'on':''} onClick={()=>on(k)}>{l}</button>)}</div>}

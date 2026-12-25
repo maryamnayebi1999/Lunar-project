@@ -1,0 +1,953 @@
+import express from 'express'
+import path from 'node:path'
+import fs from 'node:fs'
+import { fileURLToPath } from 'node:url'
+import { GoogleGenAI } from '@google/genai'
+
+const __filename = fileURLToPath(import.meta.url)
+const __dirname = path.dirname(__filename)
+
+const app = express()
+app.use(express.json({ limit: '1mb' }))
+
+const PORT = Number(process.env.PORT) || 3000
+const isProd = process.env.NODE_ENV === 'production' && fs.existsSync(path.join(__dirname, 'dist', 'index.html'))
+
+function getAiClient(): GoogleGenAI | null {
+  const apiKey = process.env.GEMINI_API_KEY
+  if (!apiKey || !apiKey.trim()) return null
+  return new GoogleGenAI({
+    apiKey: apiKey.trim(),
+    httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+  })
+}
+
+const MOON_ACTION_SCHEMA = {
+  type: 'object',
+  properties: {
+    reply: {
+      type: 'string',
+      description: 'پاسخ گرم، همدلانه، کوتاه و کاربردی دستیار ماه به زبان فارسی طبیعی (یا زبان پیام کاربر).',
+    },
+    items: {
+      type: 'array',
+      items: { type: 'string' },
+      description: 'بولت‌پوینت‌های اختیاری و مختصر برای برنامه‌ریزی یا جمع‌بندی.',
+    },
+    actions: {
+      type: 'array',
+      description: 'اقدامات عملی داخل برنامه LUNAR فقط وقتی کاربر واقعاً خواسته کاری ثبت، تغییر یا باز شود.',
+      items: {
+        type: 'object',
+        properties: {
+          type: {
+            type: 'string',
+            enum: [
+              'add_task',
+              'add_reminder',
+              'log_water',
+              'log_sleep',
+              'log_weight',
+              'log_tx',
+              'add_note',
+              'set_mood',
+              'check_habit',
+              'open_section',
+              'open_zone',
+              'fetch_weather',
+            ],
+          },
+          label: { type: 'string', description: 'متن کوتاه دکمه فارسی روی پیام دستیار' },
+          autoApply: { type: 'boolean', description: 'اگر کاربر صریحاً درخواست ثبت داده دارد true وگرنه false تا به شکل دکمه پیشنهادی نمایش داده شود' },
+          title: { type: 'string' },
+          date: { type: 'string', description: 'تاریخ میلادی YYYY-MM-DD' },
+          time: { type: 'string', description: 'ساعت HH:MM با قالب ۲۴ ساعته' },
+          mins: { type: 'number' },
+          prio: { type: 'number', description: '1 مهم، 2 معمولی، 3 کم‌اولویت' },
+          cat: { type: 'string' },
+          amount: { type: 'number', description: 'مبلغ به تومان' },
+          txType: { type: 'string', enum: ['in', 'out'] },
+          value: { type: 'number', description: 'تعداد لیوان آب یا ساعت خواب یا وزن به کیلوگرم' },
+          mood: { type: 'string', description: 'ایموجی خلق از بین 😄 🙂 😐 😴 😔 😡' },
+          note: { type: 'string' },
+          section: { type: 'string', description: 'شناسه بخش برای open_section مثل finance, health, habits, review, goals, universe, quest, player, settings, cinema, lists, widgets' },
+          zone: { type: 'string', description: 'شناسه ناحیه اتاق برای open_zone مثل study, workspace, library, beauty, rest' },
+          sub: { type: 'string', description: 'زیربخش مثل calendar, journal, timer, cycle, products, notes' },
+          habitName: { type: 'string' },
+        },
+        required: ['type', 'label'],
+      },
+    },
+  },
+  required: ['reply'],
+}
+
+type ChatTurn = { r: 'u' | 'a'; t: string }
+
+function sanitizeText(value: unknown, maxLen: number): string {
+  if (typeof value !== 'string') return ''
+  return value.trim().slice(0, maxLen)
+}
+
+function buildSystemInstruction(ctx: Record<string, unknown>): string {
+  const safeContext = JSON.stringify(ctx).slice(0, 6000)
+  return `تو «دستیار ماه» (Moon Assistant) هستی — همراه هوشمند، گرم، آرام، دقیق و همدل داخل پناهگاه شخصی LUNAR.
+شخصیت تو:
+- به زبان فارسی طبیعی، صمیمی و محترمانه (بدون اغراق و چاپلوسی) صحبت می‌کنی. اگر کاربر انگلیسی نوشت، انگلیسی پاسخ بده.
+- پاسخ‌ها را موجز، روشن و خواندنی نگه دار (معمولاً ۱ تا ۴ جمله، مگر کاربر تحلیل یا برنامهٔ مفصل بخواهد).
+- اگر کاربر احساس خستگی یا استرس کرد، با ملایمت اولویت‌ها را سبک کن و یک قدم کوچک پیشنهاد بده.
+- در مسائل پزشکی، دارویی یا تشخیصی، تذکر بده که جایگزین پزشک نیستی و صرفاً در حد آگاهی عمومی و برنامه‌ریزی کمک می‌کنی.
+- هرگز تاریخ، عدد مالی یا دادهٔ ثبت‌نشده را از خودت حدس نزن؛ فقط به اطلاعات واقعی وضعیت کاربر استناد کن.
+
+قواعد اکشن‌ها (actions):
+- فقط وقتی کاربر صریحاً درخواست ثبت کاری دارد (مثل «فردا ساعت ۱۰ مرور مقاله بذار»، «دو لیوان آب خوردم»، «۳۰۰ هزار خرج قهوه کردم»، «یادآوری دارو ساعت ۱۸»، «وزنم ۶۲»، «۷ ساعت خوابیدم»، «یادم باشه...»)، اکشن مربوطه را با autoApply: true اضافه کن.
+- وقتی صرفاً پیشنهاد می‌دهی (مثل رفتن به بخش تقویم، تایمر تمرکز، ژورنال، یا پیشنهاد یک کار جدید)، autoApply: false بگذار تا دکمهٔ قابل‌کلیک زیر پیام ظاهر شود.
+- برای تاریخ‌ها حتماً از تاریخ میلادی todayIso موجود در کانتکست مبدأ بگیر و فرمت YYYY-MM-DD تولید کن.
+- اگر درخواست کاربر نیاز به اکشن ندارد، actions را آرایهٔ خالی بگذار.
+
+وضعیت فعلی کاربر در LUNAR (فقط جهت شخصی‌سازی پاسخ):
+${safeContext}`
+}
+
+app.get('/api/moon/status', (_req, res) => {
+  res.json({ configured: Boolean(process.env.GEMINI_API_KEY?.trim()) })
+})
+
+app.post('/api/moon/chat', async (req, res) => {
+  const ai = getAiClient()
+  if (!ai) {
+    res.status(503).json({
+      error: 'کلید هوش مصنوعی (GEMINI_API_KEY) در تنظیمات سرور تنظیم نشده است. لطفاً کلید را در بخش Settings > Secrets بررسی کنید.',
+      code: 'MISSING_KEY',
+    })
+    return
+  }
+
+  const message = sanitizeText(req.body?.message, 2500)
+  if (!message) {
+    res.status(400).json({ error: 'پیام خالی است.' })
+    return
+  }
+
+  const rawHistory = Array.isArray(req.body?.history) ? req.body.history : []
+  const history: ChatTurn[] = rawHistory
+    .slice(-10)
+    .filter((m: unknown): m is ChatTurn => {
+      if (!m || typeof m !== 'object') return false
+      const row = m as Record<string, unknown>
+      return (row.r === 'u' || row.r === 'a') && typeof row.t === 'string' && row.t.trim().length > 0
+    })
+    .map((m: ChatTurn) => ({ r: m.r, t: m.t.trim().slice(0, 1000) }))
+
+  const context =
+    req.body?.context && typeof req.body.context === 'object' && !Array.isArray(req.body.context)
+      ? (req.body.context as Record<string, unknown>)
+      : {}
+
+  const inputBlocks = [
+    ...history.map((turn) => ({
+      type: turn.r === 'u' ? 'user_input' : 'model_output',
+      content: [{ type: 'text', text: turn.t }],
+    })),
+    {
+      type: 'user_input',
+      content: [{ type: 'text', text: message }],
+    },
+  ]
+
+  try {
+    const interaction = await ai.interactions.create({
+      model: 'gemini-helium',
+      input: inputBlocks as never,
+      system_instruction: buildSystemInstruction(context),
+      generation_config: {
+        thinking_level: 'low',
+      },
+      response_format: {
+        type: 'text',
+        mime_type: 'application/json',
+        schema: MOON_ACTION_SCHEMA,
+      },
+      store: false,
+    })
+
+    const rawText = interaction.output_text?.trim() || ''
+    let parsed: { reply: string; items?: string[]; actions?: unknown[] }
+    try {
+      parsed = JSON.parse(rawText)
+      if (!parsed || typeof parsed.reply !== 'string') {
+        parsed = { reply: rawText || 'پاسخی دریافت نشد.' }
+      }
+    } catch {
+      parsed = { reply: rawText || 'پاسخی دریافت نشد.' }
+    }
+
+    res.json({
+      reply: parsed.reply,
+      items: Array.isArray(parsed.items)
+        ? parsed.items.filter((x): x is string => typeof x === 'string' && x.trim().length > 0).slice(0, 12)
+        : [],
+      actions: Array.isArray(parsed.actions) ? parsed.actions.slice(0, 6) : [],
+    })
+  } catch (err: unknown) {
+    const e = err as { status?: number; message?: string; code?: string }
+    const status = typeof e?.status === 'number' && e.status >= 400 && e.status < 600 ? e.status : 500
+    let msg = 'در ارتباط با هوش مصنوعی ماه خطایی رخ داد. دوباره تلاش کنید.'
+    if (status === 401 || status === 403 || /API_KEY_INVALID|PERMISSION_DENIED/i.test(e?.message || '')) {
+      msg = 'کلید API معتبر نیست یا دسترسی ندارد. لطفاً کلید را در Settings > Secrets بررسی کنید.'
+    } else if (status === 429 || /RESOURCE_EXHAUSTED/i.test(e?.message || '')) {
+      msg = 'سهمیهٔ فعلی هوش مصنوعی پر شده است. کمی بعد دوباره امتحان کنید یا کلید با صورتحساب فعال انتخاب کنید.'
+    }
+    console.error('[Moon AI error]', status, e?.message || err)
+    res.status(status).json({ error: msg })
+  }
+})
+
+app.post('/api/moon/brief', async (req, res) => {
+  const ai = getAiClient()
+  if (!ai) {
+    res.status(503).json({
+      error: 'کلید هوش مصنوعی (GEMINI_API_KEY) در تنظیمات سرور تنظیم نشده است.',
+      code: 'MISSING_KEY',
+    })
+    return
+  }
+
+  const context =
+    req.body?.context && typeof req.body.context === 'object' && !Array.isArray(req.body.context)
+      ? (req.body.context as Record<string, unknown>)
+      : {}
+
+  const kind = req.body?.kind === 'evening' ? 'evening' : 'morning'
+  const prompt =
+    kind === 'morning'
+      ? 'یک خلاصه صبحگاهی کوتاه، آرامش‌بخش و کاربردی برای شروع روزم بنویس: ۳ اولویت پیشنهادی بر اساس کارهای امروز و یک جملهٔ کوتاه انگیزشی واقعی بدون کلیشه.'
+      : 'یک مرور شبانه کوتاه و مهربان بر اساس کارهای امروز، تمرکز، آب و استراحتم بنویس: قدردانی از پیشرفت امروز و یک پیشنهاد آرام برای فردا.'
+
+  try {
+    const interaction = await ai.interactions.create({
+      model: 'gemini-helium',
+      input: prompt,
+      system_instruction: buildSystemInstruction(context),
+      generation_config: { thinking_level: 'low' },
+      store: false,
+    })
+    res.json({ text: interaction.output_text?.trim() || '' })
+  } catch (err: unknown) {
+    const e = err as { status?: number; message?: string }
+    const status = typeof e?.status === 'number' && e.status >= 400 && e.status < 600 ? e.status : 500
+    console.error('[Moon Brief error]', status, e?.message || err)
+    res.status(status).json({ error: 'دریافت خلاصه هوشمند انجام نشد.' })
+  }
+})
+
+function extractCitations(interaction: unknown): Array<{ url: string; title: string }> {
+  const seen = new Set<string>()
+  const sources: Array<{ url: string; title: string }> = []
+  const steps = (interaction as { steps?: Array<{ type?: string; content?: Array<{ type?: string; annotations?: Array<{ type?: string; url?: string; title?: string }> }> }> })?.steps ?? []
+  for (const step of steps) {
+    if (step.type === 'model_output') {
+      for (const block of step.content ?? []) {
+        if (block.type === 'text') {
+          for (const ann of block.annotations ?? []) {
+            if (ann.type === 'url_citation' && ann.url && !seen.has(ann.url)) {
+              seen.add(ann.url)
+              sources.push({ url: ann.url, title: ann.title || ann.url })
+            }
+          }
+        }
+      }
+    }
+  }
+  return sources.slice(0, 6)
+}
+
+function extractJsonObject(text: string): Record<string, unknown> | null {
+  const cleaned = text.trim().replace(/^```(?:json)?\s*/i, '').replace(/```$/i, '').trim()
+  try {
+    const parsed = JSON.parse(cleaned)
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : null
+  } catch {
+    const start = cleaned.indexOf('{')
+    const end = cleaned.lastIndexOf('}')
+    if (start >= 0 && end > start) {
+      try {
+        const parsed = JSON.parse(cleaned.slice(start, end + 1))
+        return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : null
+      } catch {
+        return null
+      }
+    }
+    return null
+  }
+}
+
+function mapAiError(err: unknown): { status: number; message: string } {
+  const e = err as { status?: number; message?: string }
+  const status = typeof e?.status === 'number' && e.status >= 400 && e.status < 600 ? e.status : 500
+  if (status === 401 || status === 403 || /API_KEY_INVALID|PERMISSION_DENIED/i.test(e?.message || '')) {
+    return { status, message: 'کلید API معتبر نیست یا دسترسی ندارد. لطفاً کلید را در Settings > Secrets بررسی کنید.' }
+  }
+  if (status === 429 || /RESOURCE_EXHAUSTED/i.test(e?.message || '')) {
+    return { status, message: 'سهمیهٔ فعلی هوش مصنوعی پر شده است. کمی بعد دوباره امتحان کنید.' }
+  }
+  return { status, message: 'در ارتباط با هوش مصنوعی و جست‌وجوی وب خطایی رخ داد. دوباره تلاش کنید.' }
+}
+
+app.post('/api/discover', async (req, res) => {
+  const ai = getAiClient()
+  if (!ai) {
+    res.status(503).json({
+      error: 'کلید هوش مصنوعی (GEMINI_API_KEY) تنظیم نشده است. برای دریافت پیشنهاد هوشمند و جست‌وجوی اینترنتی کلید را در Settings > Secrets فعال کنید.',
+      code: 'MISSING_KEY',
+    })
+    return
+  }
+
+  const kindRaw = sanitizeText(req.body?.kind, 20)
+  const kind = ['book', 'movie', 'series', 'anime', 'any'].includes(kindRaw) ? kindRaw : 'any'
+  const modeRaw = sanitizeText(req.body?.mode, 20)
+  const mode = ['recommend', 'surprise', 'search'].includes(modeRaw) ? modeRaw : 'recommend'
+  const query = sanitizeText(req.body?.query, 240)
+  const mood = sanitizeText(req.body?.mood, 120)
+  const favorites = Array.isArray(req.body?.favorites)
+    ? req.body.favorites.filter((x: unknown): x is string => typeof x === 'string').map((x: string) => x.trim().slice(0, 80)).filter(Boolean).slice(0, 12)
+    : []
+  const genres = Array.isArray(req.body?.genres)
+    ? req.body.genres.filter((x: unknown): x is string => typeof x === 'string').map((x: string) => x.trim().slice(0, 40)).filter(Boolean).slice(0, 8)
+    : []
+
+  const kindLabel =
+    kind === 'book'
+      ? 'کتاب'
+      : kind === 'movie'
+        ? 'فیلم سینمایی'
+        : kind === 'series'
+          ? 'سریال'
+          : kind === 'anime'
+            ? 'انیمیشن یا انیمه'
+            : 'فیلم، سریال، انیمیشن و کتاب'
+
+  const taskPrompt =
+    mode === 'search'
+      ? `با جست‌وجوی وب دربارهٔ «${query}» (${kindLabel}) تا ۵ نتیجهٔ واقعی و دقیق با امتیاز بالا برگردان.`
+      : mode === 'surprise'
+        ? `یک شاهکار شانسی و غیرکلیشه‌ای از نوع «${kindLabel}» با امتیاز بسیار بالا (IMDb / Goodreads / MyAnimeList معتبر) انتخاب کن که برای علاقه‌مند به ژانرهای (${genres.join('، ') || 'همه'}) و آثار (${favorites.join('، ') || 'آثار ماندگار و تحسین‌شده'}) جذاب و غافلگیرکننده باشد. از عدد تصادفی ${Math.floor(Math.random() * 99999)} برای تنوع استفاده کن و فقط ۱ تا ۳ اثر فوق‌العاده برگردان.`
+        : `بر اساس علاقه‌مندی‌ها (${favorites.join('، ') || 'آثار باکیفیت و محبوب جهانی'})، ژانرها (${genres.join('، ') || 'تنوع جذاب'})، حال‌وهوا (${mood || 'همه'}) و خواستهٔ کاربر (${query || 'پیشنهاد ویژه'})، ۵ اثر بسیار باکیفیت و پرطرفدار با امتیاز بالا از نوع «${kindLabel}» پیشنهاد بده.`
+
+  const prompt = `${taskPrompt}
+حتماً فقط یک شیء JSON معتبر بدون متن اضافه برگردان با این ساختار دقیق:
+{
+  "items": [
+    {
+      "title": "نام فارسی یا شناخته‌شده",
+      "originalTitle": "Original English/native title",
+      "kind": "book | movie | series | anime",
+      "author": "نویسنده یا کارگردان",
+      "year": "YYYY",
+      "genre": "یکی از: درام، کمدی، عاشقانه، اکشن، فانتزی، علمی‌تخیلی، ترسناک، انیمیشن، مستند، جنایی، رمان، روانشناسی، تاریخ، علمی",
+      "rating": "مثلاً 8.6 IMDb یا 4.3 Goodreads",
+      "pages": 320,
+      "total": 0,
+      "blurb": "خلاصهٔ جذاب و کوتاه به فارسی بدون اسپویل (۲ جمله)",
+      "why": "چرا این اثر عالی است و به سلیقهٔ کاربر می‌خورد (۱ جمله)"
+    }
+  ]
+}`
+
+  try {
+    const interaction = await ai.interactions.create({
+      model: 'gemini-helium',
+      input: prompt,
+      system_instruction:
+        'تو کیوریتور حرفه‌ای کتاب، سینما، سریال و انیمیشن هستی. حتماً با جست‌وجوی واقعی اینترنت فقط آثار واقعی با امتیازهای معتبر را معرفی کن و در قالب JSON دقیق به زبان فارسی بنویس.',
+      tools: [{ type: 'google_search' }],
+      generation_config: { thinking_level: 'low' },
+      store: false,
+    })
+
+    const sources = extractCitations(interaction)
+    const parsed = extractJsonObject(interaction.output_text || '')
+    const rawItems = Array.isArray(parsed?.items) ? parsed.items : []
+    const items = rawItems.slice(0, 6).map((row: unknown) => {
+      const it = (row && typeof row === 'object' ? row : {}) as Record<string, unknown>
+      return {
+        title: String(it.title || it.originalTitle || '').trim(),
+        originalTitle: String(it.originalTitle || '').trim(),
+        kind: ['book', 'movie', 'series', 'anime'].includes(String(it.kind)) ? String(it.kind) : kind === 'any' ? 'movie' : kind,
+        author: String(it.author || '').trim(),
+        year: String(it.year || '').trim(),
+        genre: String(it.genre || 'درام').trim(),
+        rating: String(it.rating || '').trim(),
+        pages: Number(it.pages) > 0 ? Math.round(Number(it.pages)) : 0,
+        total: Number(it.total) > 0 ? Math.round(Number(it.total)) : 0,
+        blurb: String(it.blurb || '').trim(),
+        why: String(it.why || '').trim(),
+      }
+    }).filter((x) => x.title.length > 0)
+
+    res.json({
+      items,
+      rawText: items.length ? '' : (interaction.output_text || '').trim(),
+      sources,
+    })
+  } catch (err: unknown) {
+    const mapped = mapAiError(err)
+    console.error('[Discover AI error]', mapped.status, err)
+    res.status(mapped.status).json({ error: mapped.message })
+  }
+})
+
+app.post('/api/beauty/search', async (req, res) => {
+  const ai = getAiClient()
+  if (!ai) {
+    res.status(503).json({
+      error: 'کلید هوش مصنوعی (GEMINI_API_KEY) تنظیم نشده است. برای جست‌وجوی هوشمند محصولات پوستی و اطلاعات پزشکی/زیبایی کلید را در Settings > Secrets تنظیم کنید.',
+      code: 'MISSING_KEY',
+    })
+    return
+  }
+
+  const query = sanitizeText(req.body?.query, 500)
+  const skinType = sanitizeText(req.body?.skinType, 60)
+  const modeRaw = sanitizeText(req.body?.mode, 24)
+  const mode = ['product', 'routine_check', 'medical_qa'].includes(modeRaw) ? modeRaw : 'product'
+  const currentProducts = Array.isArray(req.body?.currentProducts)
+    ? req.body.currentProducts.filter((x: unknown): x is string => typeof x === 'string').map((x: string) => x.trim().slice(0, 80)).filter(Boolean).slice(0, 20)
+    : []
+
+  if (!query && mode !== 'routine_check') {
+    res.status(400).json({ error: 'لطفاً نام محصول یا پرسش خود را وارد کنید.' })
+    return
+  }
+
+  const prompt =
+    mode === 'routine_check'
+      ? `این فهرست محصولات پوستی کاربر را با جست‌وجوی علمی بررسی کن:\nمحصولات: ${currentProducts.join('، ') || query}\nنوع پوست: ${skinType || 'نامشخص'}\nبه فارسی روشن و ساختاریافته توضیح بده:\n۱) ترتیب صحیح استفاده در روتین صبح و شب\n۲) تداخل‌های احتمالی مواد فعال (مثل رتینول، اسیدها، ویتامین C، بنزوئیل پراکسید)\n۳) نکات مهم ایمنی مثل ضدآفتاب و شروع تدریجی\n۴) جایگزین یا کمبود مهم در روتین (اگر هست).`
+      : mode === 'medical_qa'
+        ? `با جست‌وجوی منابع علمی و معتبر پزشکی/پوستی به این پرسش به زبان فارسی روان، دقیق و کاربردی پاسخ بده:\n«${query}»\nنوع پوست/زمینه: ${skinType || 'عمومی'}\nدر پایان یک تذکر کوتاه علمی بیاور که این اطلاعات جایگزین ویزیت پزشک متخصص نیست.`
+        : `با جست‌وجوی دقیق اینترنت، اطلاعات واقعی این محصول پوستی/زیبایی را پیدا کن:\n«${query}» (نوع پوست کاربر: ${skinType || 'عمومی'})\nفقط یک شیء JSON معتبر بدون متن اضافه برگردان:\n{\n  "answer": "تحلیل کوتاه، علمی و کاربردی فارسی دربارهٔ کارایی محصول، مناسب بودن برای پوست کاربر و احتیاط‌ها (۳ تا ۵ جمله)",\n  "product": {\n    "name": "نام کامل و دقیق محصول",\n    "brand": "برند",\n    "cat": "دسته مثل سرم، ضدآفتاب، مرطوب‌کننده، شوینده، تونر",\n    "skin": "نوع پوست مناسب",\n    "actives": "مواد فعال اصلی با درصد در صورت ذکر معتبر",\n    "howto": "طرز استفاده و زمان صبح یا شب + تداخل مهم"\n  }\n}`
+
+  try {
+    const interaction = await ai.interactions.create({
+      model: 'gemini-helium',
+      input: prompt,
+      system_instruction:
+        'تو دستیار علمی درماتولوژی، اسکین‌کر و پزشکی زیبایی هستی که با جست‌وجوی منابع معتبر وب (مثل PubMed, DermNet, AAD و مشخصات رسمی برندها) به زبان فارسی دقیق، آرام و قابل‌فهم پاسخ می‌دهی. هیچ ادعای قطعی درمانی بدون پشتوانه مطرح نکن.',
+      tools: [{ type: 'google_search' }],
+      generation_config: { thinking_level: 'low' },
+      store: false,
+    })
+
+    const sources = extractCitations(interaction)
+    const raw = (interaction.output_text || '').trim()
+
+    if (mode === 'product') {
+      const parsed = extractJsonObject(raw)
+      const p = parsed?.product && typeof parsed.product === 'object' ? (parsed.product as Record<string, unknown>) : null
+      res.json({
+        answer: String(parsed?.answer || raw).trim(),
+        product: p
+          ? {
+              name: String(p.name || query).trim(),
+              brand: String(p.brand || '').trim(),
+              cat: String(p.cat || '').trim(),
+              skin: String(p.skin || skinType).trim(),
+              actives: String(p.actives || '').trim(),
+              howto: String(p.howto || '').trim(),
+            }
+          : null,
+        sources,
+      })
+      return
+    }
+
+    res.json({ answer: raw, product: null, sources })
+  } catch (err: unknown) {
+    const mapped = mapAiError(err)
+    console.error('[Beauty AI error]', mapped.status, err)
+    res.status(mapped.status).json({ error: mapped.message })
+  }
+})
+
+type WebDiscoverItem = {
+  title: string
+  originalTitle: string
+  kind: 'book' | 'movie' | 'series' | 'anime'
+  author: string
+  year: string
+  genre: string
+  rating: string
+  pages: number
+  total: number
+  blurb: string
+  why: string
+  poster?: string
+  url?: string
+  source: string
+}
+
+const GENRE_MAP_FA: Record<string, string> = {
+  drama: 'درام',
+  comedy: 'کمدی',
+  romance: 'عاشقانه',
+  action: 'اکشن',
+  adventure: 'اکشن',
+  fantasy: 'فانتزی',
+  'sci-fi': 'علمی‌تخیلی',
+  'science fiction': 'علمی‌تخیلی',
+  'sci-fi & fantasy': 'علمی‌تخیلی',
+  horror: 'ترسناک',
+  animation: 'انیمیشن',
+  anime: 'انیمیشن',
+  documentary: 'مستند',
+  crime: 'جنایی',
+  mystery: 'جنایی',
+  thriller: 'جنایی',
+  psychological: 'روانشناسی',
+  history: 'تاریخ',
+  fiction: 'رمان',
+  literature: 'رمان',
+  science: 'علمی',
+  kids: 'انیمیشن',
+  family: 'درام',
+  supernatural: 'فانتزی',
+  'slice of life': 'درام',
+}
+
+function mapGenreFa(raw: string | undefined, fallback: string): string {
+  if (!raw) return fallback
+  const low = raw.toLowerCase()
+  for (const [k, v] of Object.entries(GENRE_MAP_FA)) {
+    if (low.includes(k)) return v
+  }
+  return fallback
+}
+
+function stripHtml(text: unknown, maxLen = 280): string {
+  return String(text || '')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/&amp;/g, '&')
+    .replace(/&quot;/g, '"')
+    .replace(/&#039;/g, "'")
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, maxLen)
+}
+
+function moodToEnglishTerm(mood: string): string {
+  if (/آرام|حال‌خوب/.test(mood)) return 'heartwarming slice of life'
+  if (/هیجان/.test(mood)) return 'action adventure'
+  if (/عمیق|تأمل/.test(mood)) return 'philosophical drama'
+  if (/فانتزی|جادو/.test(mood)) return 'fantasy magic'
+  if (/عاشقانه/.test(mood)) return 'romance'
+  if (/رازآلود|جنایی/.test(mood)) return 'mystery thriller'
+  return ''
+}
+
+function moodToSubject(mood: string): string {
+  if (/آرام|حال‌خوب/.test(mood)) return 'cozy_mystery'
+  if (/هیجان/.test(mood)) return 'adventure'
+  if (/عمیق|تأمل/.test(mood)) return 'philosophy'
+  if (/فانتزی|جادو/.test(mood)) return 'fantasy'
+  if (/عاشقانه/.test(mood)) return 'romance'
+  if (/رازآلود|جنایی/.test(mood)) return 'mystery'
+  return ['fantasy', 'science_fiction', 'classic_literature', 'psychology', 'fiction', 'history'][Math.floor(Math.random() * 6)]
+}
+
+function shuffle<T>(arr: T[]): T[] {
+  const out = [...arr]
+  for (let i = out.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1))
+    const tmp = out[i]
+    out[i] = out[j]
+    out[j] = tmp
+  }
+  return out
+}
+
+async function fetchJsonWithTimeout(url: string, init?: RequestInit, ms = 7500): Promise<unknown> {
+  const ac = new AbortController()
+  const t = setTimeout(() => ac.abort(), ms)
+  try {
+    const r = await fetch(url, { ...init, signal: ac.signal })
+    if (!r.ok) throw new Error('HTTP ' + r.status)
+    return await r.json()
+  } finally {
+    clearTimeout(t)
+  }
+}
+
+async function discoverAnimeWeb(query: string, mode: string, mood: string): Promise<WebDiscoverItem[]> {
+  const isSearch = mode === 'search' && query.trim().length > 0
+  const page = isSearch ? 1 : 1 + Math.floor(Math.random() * 4)
+  const moodTag = moodToEnglishTerm(mood)
+  const gql = isSearch
+    ? `query ($search: String) {
+        Page(page: 1, perPage: 8) {
+          media(type: ANIME, search: $search, sort: [SCORE_DESC, POPULARITY_DESC], isAdult: false) {
+            id title { english romaji } averageScore episodes seasonYear genres description(asHtml: false)
+            format coverImage { extraLarge large } siteUrl studios(isMain: true) { nodes { name } }
+          }
+        }
+      }`
+    : `query ($page: Int) {
+        Page(page: $page, perPage: 16) {
+          media(type: ANIME, averageScore_greater: 78, sort: [SCORE_DESC, POPULARITY_DESC], isAdult: false) {
+            id title { english romaji } averageScore episodes seasonYear genres description(asHtml: false)
+            format coverImage { extraLarge large } siteUrl studios(isMain: true) { nodes { name } }
+          }
+        }
+      }`
+  const variables = isSearch ? { search: query.trim() } : { page }
+  const data = (await fetchJsonWithTimeout('https://graphql.anilist.co', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+    body: JSON.stringify({ query: gql, variables }),
+  })) as {
+    data?: {
+      Page?: {
+        media?: Array<{
+          title?: { english?: string; romaji?: string }
+          averageScore?: number
+          episodes?: number
+          seasonYear?: number
+          genres?: string[]
+          description?: string
+          coverImage?: { extraLarge?: string; large?: string }
+          siteUrl?: string
+          studios?: { nodes?: Array<{ name?: string }> }
+        }>
+      }
+    }
+  }
+  const rows = data?.data?.Page?.media || []
+  const pool = isSearch ? rows : shuffle(rows)
+  return pool.slice(0, mode === 'surprise' ? 2 : 5).map((m) => {
+    const t = m.title?.english || m.title?.romaji || ''
+    const orig = m.title?.romaji || ''
+    const score = m.averageScore ? (m.averageScore / 10).toFixed(1) + '/10 AniList' : ''
+    const gRaw = (m.genres || []).join(' ')
+    const genre = moodTag && gRaw ? mapGenreFa(gRaw, 'انیمیشن') : 'انیمیشن'
+    return {
+      title: t,
+      originalTitle: orig && orig !== t ? orig : '',
+      kind: 'anime' as const,
+      author: m.studios?.nodes?.[0]?.name || '',
+      year: m.seasonYear ? String(m.seasonYear) : '',
+      genre,
+      rating: score,
+      pages: 0,
+      total: m.episodes && m.episodes > 0 ? m.episodes : 0,
+      blurb: stripHtml(m.description, 240),
+      why: m.averageScore
+        ? `امتیاز بالای ${m.averageScore}٪ بین کاربران جهانی در AniList`
+        : 'انتخاب‌شده به‌صورت زنده از پایگاه دادهٔ AniList',
+      poster: m.coverImage?.extraLarge || m.coverImage?.large || undefined,
+      url: m.siteUrl || undefined,
+      source: 'AniList',
+    }
+  }).filter((x) => x.title.length > 0)
+}
+
+async function discoverSeriesWeb(query: string, mode: string, mood: string): Promise<WebDiscoverItem[]> {
+  const isSearch = mode === 'search' && query.trim().length > 0
+  if (isSearch) {
+    const data = (await fetchJsonWithTimeout(
+      `https://api.tvmaze.com/search/shows?q=${encodeURIComponent(query.trim())}`
+    )) as Array<{
+      show?: {
+        name?: string
+        genres?: string[]
+        premiered?: string
+        rating?: { average?: number }
+        summary?: string
+        image?: { original?: string; medium?: string }
+        url?: string
+        network?: { name?: string }
+      }
+    }>
+    return (data || []).slice(0, 6).map((row) => {
+      const s = row.show || {}
+      return {
+        title: String(s.name || ''),
+        originalTitle: '',
+        kind: 'series' as const,
+        author: s.network?.name || '',
+        year: String(s.premiered || '').slice(0, 4),
+        genre: mapGenreFa((s.genres || [])[0], 'درام'),
+        rating: s.rating?.average ? `${s.rating.average}/10 TVMaze` : '',
+        pages: 0,
+        total: 0,
+        blurb: stripHtml(s.summary, 240),
+        why: 'یافت‌شده به‌صورت زنده از پایگاه دادهٔ TVMaze',
+        poster: (s.image?.original || s.image?.medium || '').replace(/^http:\/\//, 'https://') || undefined,
+        url: s.url || undefined,
+        source: 'TVMaze',
+      }
+    }).filter((x) => x.title.length > 0)
+  }
+
+  const page = Math.floor(Math.random() * 6)
+  const data = (await fetchJsonWithTimeout(`https://api.tvmaze.com/shows?page=${page}`)) as Array<{
+    name?: string
+    genres?: string[]
+    premiered?: string
+    rating?: { average?: number }
+    summary?: string
+    image?: { original?: string; medium?: string }
+    url?: string
+    network?: { name?: string }
+  }>
+  const moodTerm = moodToEnglishTerm(mood).split(' ')[0]
+  let filtered = (data || []).filter((s) => (s.rating?.average || 0) >= 7.8 && s.image?.medium)
+  if (moodTerm) {
+    const byMood = filtered.filter((s) => (s.genres || []).some((g) => g.toLowerCase().includes(moodTerm)))
+    if (byMood.length >= 2) filtered = byMood
+  }
+  if (filtered.length < 3) filtered = (data || []).filter((s) => (s.rating?.average || 0) >= 7.0 && s.image?.medium)
+  return shuffle(filtered)
+    .slice(0, mode === 'surprise' ? 2 : 5)
+    .map((s) => ({
+      title: String(s.name || ''),
+      originalTitle: '',
+      kind: 'series' as const,
+      author: s.network?.name || '',
+      year: String(s.premiered || '').slice(0, 4),
+      genre: mapGenreFa((s.genres || [])[0], 'درام'),
+      rating: s.rating?.average ? `${s.rating.average}/10 TVMaze` : '',
+      pages: 0,
+      total: 0,
+      blurb: stripHtml(s.summary, 240),
+      why: s.rating?.average ? `سریال تحسین‌شده با امتیاز ${s.rating.average} در TVMaze` : 'پیشنهاد زنده از TVMaze',
+      poster: (s.image?.original || s.image?.medium || '').replace(/^http:\/\//, 'https://') || undefined,
+      url: s.url || undefined,
+      source: 'TVMaze',
+    }))
+    .filter((x) => x.title.length > 0)
+}
+
+async function discoverMoviesWeb(query: string, mode: string, mood: string): Promise<WebDiscoverItem[]> {
+  const isSearch = mode === 'search' && query.trim().length > 0
+  const seedTerms = ['academy award', 'studio ghibli', 'christopher nolan', 'sci fi classic', 'mystery thriller', 'romance drama', 'fantasy adventure', 'animated masterpiece', 'best picture', 'french cinema']
+  const term = isSearch
+    ? query.trim()
+    : moodToEnglishTerm(mood) || seedTerms[Math.floor(Math.random() * seedTerms.length)]
+  const data = (await fetchJsonWithTimeout(
+    `https://itunes.apple.com/search?term=${encodeURIComponent(term)}&media=movie&entity=movie&limit=18&country=US`
+  )) as {
+    results?: Array<{
+      trackName?: string
+      artistName?: string
+      releaseDate?: string
+      primaryGenreName?: string
+      longDescription?: string
+      shortDescription?: string
+      artworkUrl100?: string
+      trackViewUrl?: string
+    }>
+  }
+  const rows = (data?.results || []).filter((m) => m.trackName && m.artworkUrl100)
+  const pool = isSearch ? rows : shuffle(rows)
+  return pool.slice(0, mode === 'surprise' ? 2 : 5).map((m) => ({
+    title: String(m.trackName || ''),
+    originalTitle: '',
+    kind: 'movie' as const,
+    author: m.artistName || '',
+    year: String(m.releaseDate || '').slice(0, 4),
+    genre: mapGenreFa(m.primaryGenreName, 'درام'),
+    rating: m.primaryGenreName ? `${m.primaryGenreName}` : '',
+    pages: 0,
+    total: 0,
+    blurb: stripHtml(m.longDescription || m.shortDescription, 250),
+    why: 'انتخاب‌شده به‌صورت زنده از آرشیو فیلم‌های iTunes',
+    poster: m.artworkUrl100 ? m.artworkUrl100.replace('100x100bb', '600x600bb') : undefined,
+    url: m.trackViewUrl || undefined,
+    source: 'iTunes Movies',
+  }))
+}
+
+async function discoverBooksWeb(query: string, mode: string, mood: string): Promise<WebDiscoverItem[]> {
+  const isSearch = mode === 'search' && query.trim().length > 0
+  if (isSearch) {
+    const data = (await fetchJsonWithTimeout(
+      `https://openlibrary.org/search.json?q=${encodeURIComponent(query.trim())}&limit=12&fields=key,title,author_name,first_publish_year,number_of_pages_median,cover_i,subject,ratings_average`
+    )) as {
+      docs?: Array<{
+        key?: string
+        title?: string
+        author_name?: string[]
+        first_publish_year?: number
+        number_of_pages_median?: number
+        cover_i?: number
+        subject?: string[]
+        ratings_average?: number
+      }>
+    }
+    return (data?.docs || []).slice(0, 6).map((d) => ({
+      title: String(d.title || ''),
+      originalTitle: '',
+      kind: 'book' as const,
+      author: (d.author_name || []).slice(0, 2).join('، '),
+      year: d.first_publish_year ? String(d.first_publish_year) : '',
+      genre: mapGenreFa((d.subject || [])[0], 'رمان'),
+      rating: d.ratings_average ? `${d.ratings_average.toFixed(1)}/5 OpenLibrary` : '',
+      pages: d.number_of_pages_median || 0,
+      total: 0,
+      blurb: d.subject?.length ? `موضوع‌ها: ${d.subject.slice(0, 4).join(' · ')}` : '',
+      why: 'یافت‌شده به‌صورت زنده از کتابخانهٔ جهانی Open Library',
+      poster: d.cover_i ? `https://covers.openlibrary.org/b/id/${d.cover_i}-L.jpg` : undefined,
+      url: d.key ? `https://openlibrary.org${d.key}` : undefined,
+      source: 'Open Library',
+    })).filter((x) => x.title.length > 0)
+  }
+
+  const subject = moodToSubject(mood)
+  const offset = Math.floor(Math.random() * 45)
+  const data = (await fetchJsonWithTimeout(
+    `https://openlibrary.org/subjects/${encodeURIComponent(subject)}.json?limit=18&offset=${offset}`
+  )) as {
+    works?: Array<{
+      key?: string
+      title?: string
+      authors?: Array<{ name?: string }>
+      first_publish_year?: number
+      cover_id?: number
+      subject?: string[]
+    }>
+  }
+  const works = (data?.works || []).filter((w) => w.title && w.cover_id)
+  return shuffle(works).slice(0, mode === 'surprise' ? 2 : 5).map((w) => ({
+    title: String(w.title || ''),
+    originalTitle: '',
+    kind: 'book' as const,
+    author: (w.authors || []).map((a) => a.name).filter(Boolean).slice(0, 2).join('، '),
+    year: w.first_publish_year ? String(w.first_publish_year) : '',
+    genre: mapGenreFa(subject, 'رمان'),
+    rating: '',
+    pages: 0,
+    total: 0,
+    blurb: w.subject?.length ? `محبوب در موضوع: ${w.subject.slice(0, 3).join(' · ')}` : `از مجموعهٔ برگزیدهٔ ${subject.replace('_', ' ')}`,
+    why: 'پیشنهاد شانسی زنده از آرشیو جهانی Open Library',
+    poster: w.cover_id ? `https://covers.openlibrary.org/b/id/${w.cover_id}-L.jpg` : undefined,
+    url: w.key ? `https://openlibrary.org${w.key}` : undefined,
+    source: 'Open Library',
+  }))
+}
+
+app.post('/api/discover/web', async (req, res) => {
+  const kindRaw = sanitizeText(req.body?.kind, 20)
+  const kind = ['book', 'movie', 'series', 'anime', 'any'].includes(kindRaw) ? kindRaw : 'any'
+  const modeRaw = sanitizeText(req.body?.mode, 20)
+  const mode = ['recommend', 'surprise', 'search'].includes(modeRaw) ? modeRaw : 'surprise'
+  const query = sanitizeText(req.body?.query, 200)
+  const mood = sanitizeText(req.body?.mood, 120)
+
+  try {
+    let items: WebDiscoverItem[] = []
+    if (kind === 'book') {
+      items = await discoverBooksWeb(query, mode, mood)
+    } else if (kind === 'anime') {
+      items = await discoverAnimeWeb(query, mode, mood)
+    } else if (kind === 'series') {
+      items = await discoverSeriesWeb(query, mode, mood)
+    } else if (kind === 'movie') {
+      items = await discoverMoviesWeb(query, mode, mood)
+    } else {
+      const results = await Promise.allSettled([
+        discoverMoviesWeb(query, mode, mood),
+        discoverSeriesWeb(query, mode, mood),
+        discoverAnimeWeb(query, mode, mood),
+      ])
+      const merged: WebDiscoverItem[] = []
+      for (const r of results) {
+        if (r.status === 'fulfilled') merged.push(...r.value)
+      }
+      items = mode === 'surprise' ? shuffle(merged).slice(0, 3) : shuffle(merged).slice(0, 6)
+    }
+
+    if (!items.length) {
+      res.status(404).json({ error: 'نتیجه‌ای از جست‌وجوی اینترنتی پیدا نشد. عبارت یا حال‌وهوای دیگری را امتحان کن.' })
+      return
+    }
+
+    const sources: Array<{ url: string; title: string }> = []
+    const seen = new Set<string>()
+    for (const it of items) {
+      if (it.url && !seen.has(it.url)) {
+        seen.add(it.url)
+        sources.push({ url: it.url, title: `${it.source}: ${it.title}` })
+      }
+    }
+
+    res.json({ items, rawText: '', sources: sources.slice(0, 6), engine: 'web' })
+  } catch (err) {
+    console.error('[Web Discover error]', err)
+    res.status(502).json({ error: 'اتصال به سرویس‌های جست‌وجوی اینترنتی برقرار نشد. دوباره تلاش کن.' })
+  }
+})
+
+app.post('/api/beauty/web', async (req, res) => {
+  const query = sanitizeText(req.body?.query, 160)
+  if (!query) {
+    res.status(400).json({ error: 'لطفاً نام محصول یا برند را وارد کنید.' })
+    return
+  }
+  try {
+    const data = (await fetchJsonWithTimeout(
+      `https://world.openbeautyfacts.org/cgi/search.pl?search_simple=1&action=process&json=1&page_size=6&fields=code,product_name,brands,image_front_url,image_front_small_url,ingredients_text,categories&search_terms=${encodeURIComponent(query)}`
+    )) as {
+      products?: Array<{
+        code?: string
+        product_name?: string
+        brands?: string
+        image_front_url?: string
+        image_front_small_url?: string
+        ingredients_text?: string
+        categories?: string
+      }>
+    }
+    const items = (data?.products || [])
+      .filter((p) => p.product_name)
+      .slice(0, 5)
+      .map((p) => ({
+        name: String(p.product_name || '').trim(),
+        brand: String(p.brands || '').split(',')[0].trim(),
+        cat: String(p.categories || '').split(',')[0].trim(),
+        skin: '',
+        actives: String(p.ingredients_text || '').slice(0, 260),
+        howto: '',
+        img: (p.image_front_url || p.image_front_small_url || '').replace(/^http:\/\//, 'https://') || undefined,
+        url: p.code ? `https://world.openbeautyfacts.org/product/${p.code}` : undefined,
+      }))
+    res.json({ items })
+  } catch (err) {
+    console.error('[Beauty Web error]', err)
+    res.status(502).json({ error: 'ارتباط با پایگاه دادهٔ محصولات برقرار نشد.' })
+  }
+})
+
+async function start() {
+  if (isProd) {
+    app.use(express.static(path.join(__dirname, 'dist')))
+    app.get('/{*splat}', (_req, res) => {
+      res.sendFile(path.join(__dirname, 'dist', 'index.html'))
+    })
+  } else {
+    const { createServer: createViteServer } = await import('vite')
+    const vite = await createViteServer({
+      server: { middlewareMode: true, hmr: false, allowedHosts: true },
+      appType: 'spa',
+    })
+    app.use(vite.middlewares)
+  }
+
+  app.listen(PORT, '0.0.0.0', () => {
+    console.log(`LUNAR server running on http://0.0.0.0:${PORT}`)
+  })
+}
+
+start().catch((err) => {
+  console.error('Failed to start server:', err)
+  process.exit(1)
+})

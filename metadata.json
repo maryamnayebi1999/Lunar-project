@@ -1,0 +1,8 @@
+{
+  "name": "LUNAR — Purple Moon",
+  "description": "پناهگاه شخصی تعاملی با اتاق جادویی، برنامه‌ریزی روزانه، ژورنال، کتابخانه، امور مالی، ردیاب چرخه و دستیار هوشمند ماه متصل به هوش مصنوعی",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
