@@ -3,9 +3,6 @@ name: Deploy
 on:
   push:
     branches: [main]
-    paths:
-      - 'lunar-project.zip'
-      - '.github/workflows/deploy.yml'
   workflow_dispatch:
 
 permissions:
@@ -31,19 +28,24 @@ jobs:
         with:
           node-version: 20
 
-      - name: Unzip project
+      - name: Locate app
         id: app
         run: |
           set -e
-          ZIP=$(ls -1 *.zip 2>/dev/null | head -n 1 || true)
-          if [ -n "$ZIP" ]; then
-            echo "Unzipping $ZIP"
-            rm -rf _app && mkdir _app
-            unzip -q "$ZIP" -d _app
-            PKG=$(find _app -maxdepth 3 -name package.json -not -path '*/node_modules/*' -not -path '*/__MACOSX/*' | head -n 1)
-          else
-            echo "No zip found, using repository root"
+          if [ -f "./package.json" ]; then
+            echo "Using repository root (package.json found)"
             PKG=./package.json
+          else
+            ZIP=$(ls -1 *.zip 2>/dev/null | head -n 1 || true)
+            if [ -n "$ZIP" ]; then
+              echo "Unzipping $ZIP"
+              rm -rf _app && mkdir _app
+              unzip -q "$ZIP" -d _app
+              PKG=$(find _app -maxdepth 3 -name package.json -not -path '*/node_modules/*' -not -path '*/__MACOSX/*' | head -n 1)
+            else
+              echo "package.json not found"
+              exit 1
+            fi
           fi
           [ -f "$PKG" ] || { echo "package.json not found"; exit 1; }
           DIR=$(dirname "$PKG")

@@ -379,13 +379,13 @@ export default function FocusRoom() {
       {/* Main Living Anime Study Scene */}
       <div className="fr-stage">
         <img
-          src="/art/focus-day.jpg"
+          src="art/focus-day.jpg"
           alt="اتاق مطالعه انیمه‌ای در روز"
           className={'fr-bg' + (timeMode === 'day' ? ' show' : '')}
           referrerPolicy="no-referrer"
         />
         <img
-          src="/art/focus-night.jpg"
+          src="art/focus-night.jpg"
           alt="اتاق مطالعه انیمه‌ای در شب مهتابی"
           className={'fr-bg' + (timeMode === 'night' ? ' show' : '')}
           referrerPolicy="no-referrer"
