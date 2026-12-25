@@ -72,10 +72,15 @@ export default function FocusRoom() {
   useEffect(() => {
     const eng = new FocusAudioEngine()
     engineRef.current = eng
+    // Default ambient preset for instant cozy sound
+    eng.setVolume('rain', 0.45)
+    eng.setVolume('cafe', 0.35)
+    eng.setVolume('lofi', 0.3)
+    setVols((v) => ({ ...v, rain: 0.45, cafe: 0.35, lofi: 0.3 }))
+
     const cl = window.setInterval(() => setClock(fmtClock()), 15000)
     const onUserGesture = () => {
-      // Auto-resume audio context on any user click
-      eng.setVolume('rain', vols.rain)
+      eng.setVolume('rain', 0.45)
     }
     window.addEventListener('pointerdown', onUserGesture, { once: true })
     return () => {
