@@ -53,6 +53,13 @@ export class FocusAudioEngine {
   }
   private muted = false
 
+  resume() {
+    this.ensure()
+    if (this.ctx && this.ctx.state === 'suspended') {
+      void this.ctx.resume().catch(() => {})
+    }
+  }
+
   private ensure() {
     if (this.ctx) {
       if (this.ctx.state === 'suspended') {

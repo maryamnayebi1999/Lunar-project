@@ -72,6 +72,7 @@ export default function FocusRoom() {
   useEffect(() => {
     const eng = new FocusAudioEngine()
     engineRef.current = eng
+    eng.resume()
     // Default ambient preset for instant cozy sound
     eng.setVolume('rain', 0.45)
     eng.setVolume('cafe', 0.35)
@@ -80,12 +81,15 @@ export default function FocusRoom() {
 
     const cl = window.setInterval(() => setClock(fmtClock()), 15000)
     const onUserGesture = () => {
+      eng.resume()
       eng.setVolume('rain', 0.45)
     }
-    window.addEventListener('pointerdown', onUserGesture, { once: true })
+    window.addEventListener('pointerdown', onUserGesture, { capture: true })
+    window.addEventListener('keydown', onUserGesture, { capture: true })
     return () => {
       window.clearInterval(cl)
-      window.removeEventListener('pointerdown', onUserGesture)
+      window.removeEventListener('pointerdown', onUserGesture, { capture: true })
+      window.removeEventListener('keydown', onUserGesture, { capture: true })
       eng.dispose()
       engineRef.current = null
     }
@@ -559,12 +563,13 @@ export default function FocusRoom() {
             type="button"
             className="fr-chip on"
             onClick={() => {
+              engineRef.current?.resume()
               setMuted(false)
               engineRef.current?.setMuted(false)
               applyVol('rain', 0.45)
               applyVol('cafe', 0.35)
               applyVol('lofi', 0.3)
-              blip(780)
+              engineRef.current?.chime()
             }}
             title="پخش فوری صدای باران و کافه"
           >
