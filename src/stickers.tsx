@@ -1,4 +1,5 @@
 import { COLLAGE } from './collage'
+import { SCRAP_PACK, SCRAP_CATS, ScrapCat } from './scrapbookPack'
 import { useRef, useState, ReactNode, PointerEvent as PE } from 'react'
 import { useS, uid, Placed } from './store'
 export const CATS:[string,string][]=[['moon','ماه و ستاره'],['magic','جادو و فانتزی'],['academia','دارک‌آکادمیا'],['cute','ناز و دخترانه'],['planner','پلنر و بهره‌وری'],['care','مراقبت و سلامت']]
@@ -15,16 +16,38 @@ export function Emo({e}:{e:string}){
   const[st,setSt]=useState(0)
   if(st>=2)return <span>{e}</span>
   return <img src={`https://cdn.jsdelivr.net/gh/hfg-gmuend/openmoji/color/svg/${hex(e,st===0)}.svg`} alt={e} draggable={false} onError={()=>setSt(st+1)} style={{width:'100%',height:'100%'}}/>}
-export function Palette({onPick}:{onPick:(src:string,kind:'emoji'|'img'|'text',frame?:boolean)=>void}){
-  const{s,set}=useS();const[cat,setCat]=useState('all');const[q,setQ]=useState('')
+export function Palette({onPick}:{onPick:(src:string,kind:'emoji'|'img'|'text',frame?:boolean,w?:number)=>void}){
+  const{s,set}=useS();const[mode,setMode]=useState<'scrap'|'emoji'>('scrap');const[scat,setScat]=useState<'all'|ScrapCat>('all');const[cat,setCat]=useState('all');const[q,setQ]=useState('')
+  const slist=SCRAP_PACK.filter(x=>(scat==='all'||x.cat===scat)&&(!q||x.n.includes(q)))
   const list=LIB.filter(x=>(cat==='all'||cat===x.cat||(cat==='fav'&&s.favStickers.includes(x.e)))&&(!q||x.n.includes(q)))
   const fav=(e:string)=>set(x=>({...x,favStickers:x.favStickers.includes(e)?x.favStickers.filter(k=>k!==e):[...x.favStickers,e]}))
-  return <div className="card"><div className="row"><input placeholder="جست‌وجوی استیکر" value={q} onChange={e=>setQ(e.target.value)}/>
-    <select value={cat} onChange={e=>setCat(e.target.value)}><option value="all">همه</option><option value="fav">علاقه‌مندی‌ها</option>{CATS.map(c=><option key={c[0]} value={c[0]}>{c[1]}</option>)}</select>
-    <label className="btn">آپلود استیکر<input hidden type="file" accept="image/*" onChange={async e=>{const f=e.target.files?.[0];if(!f)return;const src=await shrink(f);set(x=>({...x,customStickers:[...x.customStickers,{id:uid(),src,name:f.name}]}))}}/></label></div>
-    <div className="pal">{list.map(x=><span key={x.e} className="pk"><button onClick={()=>onPick(x.e,'emoji')}><span style={{display:'inline-block',width:28,height:28}}><Emo e={x.e}/></span></button><i onClick={()=>fav(x.e)}>{s.favStickers.includes(x.e)?'♥':'♡'}</i></span>)}
-      {cat==='all'&&s.customStickers.map(c=><span key={c.id} className="pk"><button onClick={()=>onPick(c.src,'img')}><img src={c.src} alt={c.name} width={28} height={28}/></button>
-        <i onClick={()=>set(x=>({...x,customStickers:x.customStickers.filter(k=>k.id!==c.id)}))}>✕</i></span>)}</div></div>}
+  return <div className="card stk-palette">
+    <div className="row stk-mode-row">
+      <div className="stk-tabs">
+        <button type="button" className={mode==='scrap'?'on':''} onClick={()=>setMode('scrap')}>پک اسکرپ‌بوک ({SCRAP_PACK.length})</button>
+        <button type="button" className={mode==='emoji'?'on':''} onClick={()=>setMode('emoji')}>مینی‌استیکرها</button>
+      </div>
+      <input placeholder="جست‌وجوی استیکر…" value={q} onChange={e=>setQ(e.target.value)}/>
+      <label className="btn">آپلود استیکر<input hidden type="file" accept="image/*" onChange={async e=>{const f=e.target.files?.[0];if(!f)return;const src=await shrink(f);set(x=>({...x,customStickers:[...x.customStickers,{id:uid(),src,name:f.name}]}))}}/></label>
+    </div>
+    {mode==='scrap'?<>
+      <div className="stk-cats">
+        <button type="button" className={scat==='all'?'on':''} onClick={()=>setScat('all')}>همه ({SCRAP_PACK.length})</button>
+        {SCRAP_CATS.map(([k,l])=><button type="button" key={k} className={scat===k?'on':''} onClick={()=>setScat(k)}>{l}</button>)}
+      </div>
+      <div className="pal stk-scrap-grid">
+        {slist.map(x=><button type="button" key={x.id} className="stk-scbtn" title={x.n} onClick={()=>onPick(x.src,'img',false,x.w)}><img src={x.src} alt={x.n} draggable={false}/><small>{x.n}</small></button>)}
+        {scat==='all'&&s.customStickers.map(c=><span key={c.id} className="pk"><button type="button" onClick={()=>onPick(c.src,'img')}><img src={c.src} alt={c.name} width={38} height={38}/></button><i onClick={()=>set(x=>({...x,customStickers:x.customStickers.filter(k=>k.id!==c.id)}))}>✕</i></span>)}
+      </div>
+    </>:<>
+      <div className="stk-cats">
+        <button type="button" className={cat==='all'?'on':''} onClick={()=>setCat('all')}>همه</button>
+        <button type="button" className={cat==='fav'?'on':''} onClick={()=>setCat('fav')}>علاقه‌مندی‌ها</button>
+        {CATS.map(c=><button type="button" key={c[0]} className={cat===c[0]?'on':''} onClick={()=>setCat(c[0])}>{c[1]}</button>)}
+      </div>
+      <div className="pal">{list.map(x=><span key={x.e} className="pk"><button type="button" onClick={()=>onPick(x.e,'emoji')}><span style={{display:'inline-block',width:28,height:28}}><Emo e={x.e}/></span></button><i onClick={()=>fav(x.e)}>{s.favStickers.includes(x.e)?'♥':'♡'}</i></span>)}</div>
+    </>}
+  </div>}
 function photo(f:File):Promise<string>{return new Promise(res=>{const r=new FileReader();r.onload=()=>{const im=new Image();im.onload=()=>{const c=document.createElement('canvas');const k=Math.min(1,520/Math.max(im.width,im.height));c.width=Math.max(1,Math.round(im.width*k));c.height=Math.max(1,Math.round(im.height*k));c.getContext('2d')!.drawImage(im,0,0,c.width,c.height);res(c.toDataURL('image/jpeg',0.8))};im.src=String(r.result)};r.readAsDataURL(f)})}
 export function StickerBoard({k,height=260,ratio,under,locked=false,tools=true,wrap,collage=false}:{k:string;height?:number;ratio?:string;under?:ReactNode;locked?:boolean;tools?:boolean;wrap?:(b:ReactNode)=>ReactNode;collage?:boolean}){
   const{s,set}=useS();const list:Placed[]=s.placed[k]||[];const[sel,setSel]=useState<string|null>(null)

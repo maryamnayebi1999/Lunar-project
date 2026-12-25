@@ -70,7 +70,7 @@ export default function Quest(){
       {c?<span className="qdone">✓</span>:<button className={ok?'pbig pulse':''} disabled={!ok} onClick={()=>claim(k,q.xp,q.coin)}>+{fa(q.xp)} XP · {fa(q.coin)}🪙</button>}</div>}
   return <div className="quest">
     <SparkTrail/>
-    <div className="qhero" style={{['--aura' as any]:pr.aura} as any}><div className="qaura"/><div className={'qav '+pr.frame+(pr.rainbow?' rainbow':'')}><span>{pr.emoji}</span><b className="qlv">{fa(X.level)}</b></div>
+    <div className="qhero" style={{['--aura' as any]:pr.aura} as any}><div className="qaura"/><div className={'qav qav-img '+pr.frame+(pr.rainbow?' rainbow':'')}><img src="art/hero-emblem.jpg" alt={pr.title} referrerPolicy="no-referrer"/><b className="qlv">{fa(X.level)}</b></div>
       <div className="qinfo"><h3>{pr.title}</h3><small className="muted">{wd[2]} {wd[1]}</small><div className="xpbar big"><i style={{width:X.pct+'%'}}/></div><small>{fa(X.into)} / {fa(X.span)} XP تا سطح {fa(X.level+1)}</small>
         <div className="qpills"><button className="fxbtn" onClick={()=>{const n=fm==='full'?'low':fm==='low'?'off':'full';setFxMode(n);setFm(n);if(n!=='off')fx('stars')}}>✨ جلوه‌ها: {fm==='full'?'کامل':fm==='low'?'سبک':'خاموش'}</button><span>✨ {fa(X.total)} XP</span><span>🔥 {fa(streak)} روز</span><span>🪙 {fa(C.coins)}</span><span>⚡ امروز {fa(X.day[today]||0)}</span>{st.sessions>=2&&<span>🔥 کمبو ×{fa(st.sessions)}</span>}</div></div></div>
     <div className="pet">{X.day[today]?(X.day[today]>=150?'🤩 همراهت از انرژی می‌ترکد! امروز عالی هستی.':X.day[today]>=50?'😊 همراهت راضی است؛ ادامه بده.':'🙂 همراهت بیدار شد؛ یک قدم دیگر.'):'😴 همراهت خوابیده؛ با اولین کار یا جلسهٔ تمرکز بیدارش کن.'}</div>
@@ -89,7 +89,7 @@ export default function Quest(){
       <div className="card"><h3>🏰 ماموریت‌های ماه</h3>{MQ.map(q=>row(q,'mq:'+mr.key+':'+q.id,q.val(mrs)))}</div></div>}
     {tab==='b'&&<div className="tc">
       <div className={'card boss ph'+ph}><div className="row"><h3>⚔️ باس هفته</h3><div className="chips">{DIFF.map((d,i)=><button key={i} className={diff===i?'on':''} onClick={()=>set(x=>({...x,dayNotes:{...x.dayNotes,['bd:'+w0]:String(i)}}))}>{d.n}</button>)}</div></div>
-        <div className="arenaw arena-art" style={{['--bc' as any]:boss.col} as any}><img className="arena-bg-img" src="art/arena.jpg" alt="" aria-hidden="true" referrerPolicy="no-referrer"/><BossArena e={boss.e} col={boss.col} hero={pr.emoji} aura={pr.aura} events={sim.log.slice(-8)} dead={dead} phase={ph}/>
+        <div className="arenaw arena-art" style={{['--bc' as any]:boss.col} as any}><img className="arena-bg-img" src="art/boss-sanctum.jpg" alt="" aria-hidden="true" referrerPolicy="no-referrer"/><BossArena e={boss.e} col={boss.col} hero={pr.emoji} aura={pr.aura} events={sim.log.slice(-8)} dead={dead} phase={ph}/>
           <div className="ahp"><i style={{width:hpLeft/sim.max*100+'%'}}/><u style={{left:'33%'}}/><u style={{left:'66%'}}/><small>{boss.n} · {fa(hpLeft)}/{fa(sim.max)}</small></div>
           {!dead&&ph===1&&<div className="pbadge">🛡 زره</div>}{!dead&&ph===2&&<div className="pbadge rage">😡 خشم</div>}</div>
         <div className="bubble">{dead?'شکست خوردم… تو بی‌رحمی! 🏳️':boss.l[Math.min(2,ph)]}</div><small className="muted">{dead?'باس این هفته نابود شد!':PH_INFO[Math.min(2,ph)]}</small>

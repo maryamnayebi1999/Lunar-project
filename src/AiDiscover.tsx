@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { fa } from './jalali'
 import { confetti } from './ui'
 import { blip } from './sound'
+import { discoverWebDirect } from './webDiscover'
 
 export type DiscoverKind = 'book' | 'movie' | 'series' | 'anime' | 'any'
 export type DiscoverItem = {
@@ -72,46 +73,73 @@ export default function AiDiscover({
     setLastEngine(useEng)
     setRawText('')
     try {
+      const targetKind: DiscoverKind = modeScope === 'book' ? 'book' : kind
       const endpoint = useEng === 'web' ? '/api/discover/web' : '/api/discover'
-      const r = await fetch(endpoint, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          kind: modeScope === 'book' ? 'book' : kind,
-          mode,
-          query: query.trim(),
-          mood,
-          favorites: favorites.slice(0, 12),
-          genres: genres.slice(0, 8),
-        }),
-      })
-      const data = (await r.json().catch(() => ({}))) as {
-        items?: DiscoverItem[]
-        rawText?: string
-        sources?: Source[]
-        error?: string
+      let list: DiscoverItem[] = []
+      let raw = ''
+      let srcs: Source[] = []
+
+      try {
+        const r = await fetch(endpoint, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            kind: targetKind,
+            mode,
+            query: query.trim(),
+            mood,
+            favorites: favorites.slice(0, 12),
+            genres: genres.slice(0, 8),
+          }),
+        })
+        const data = (await r.json().catch(() => ({}))) as {
+          items?: DiscoverItem[]
+          rawText?: string
+          sources?: Source[]
+          error?: string
+        }
+        if (!r.ok) {
+          if (useEng === 'web') {
+            const direct = await discoverWebDirect({ kind: targetKind, mode, query: query.trim(), mood })
+            list = direct.items
+            srcs = direct.sources
+          } else {
+            setItems([])
+            setSources([])
+            setErr(data.error || 'دریافت پیشنهاد انجام نشد.')
+            setErrCanWeb(true)
+            return
+          }
+        } else {
+          list = Array.isArray(data.items) ? data.items : []
+          raw = data.rawText || ''
+          srcs = Array.isArray(data.sources) ? data.sources : []
+        }
+      } catch {
+        if (useEng === 'web') {
+          const direct = await discoverWebDirect({ kind: targetKind, mode, query: query.trim(), mood })
+          list = direct.items
+          srcs = direct.sources
+        } else {
+          setErr('ارتباط با سرور برقرار نشد. اینترنت یا اتصال را بررسی کن.')
+          setErrCanWeb(true)
+          return
+        }
       }
-      if (!r.ok) {
-        setItems([])
-        setSources([])
-        setErr(data.error || 'دریافت پیشنهاد انجام نشد.')
-        setErrCanWeb(useEng === 'ai')
-        return
-      }
-      const list = Array.isArray(data.items) ? data.items : []
+
       setItems(list)
-      setRawText(data.rawText || '')
-      setSources(Array.isArray(data.sources) ? data.sources : [])
+      setRawText(raw)
+      setSources(srcs)
       if (mode === 'surprise' && list.length) {
         blip(740)
         confetti()
       } else if (list.length) {
         blip(620)
-      } else if (!data.rawText) {
+      } else if (!raw) {
         setErr('نتیجه‌ای پیدا نشد؛ عبارت یا حال‌وهوای دیگری را امتحان کن.')
       }
     } catch {
-      setErr('ارتباط با سرور برقرار نشد. اینترنت یا اتصال را بررسی کن.')
+      setErr('اتصال به سرویس‌های اینترنتی برقرار نشد. دوباره تلاش کن.')
       setErrCanWeb(useEng === 'ai')
     } finally {
       setBusy('')
@@ -144,7 +172,7 @@ export default function AiDiscover({
           <h3>{modeScope === 'book' ? '✨ کشف و پیشنهاد شانسی کتاب' : '✨ پیشنهاد هوشمند و شانسی'}</h3>
           <small className="muted">
             {engine === 'web'
-              ? 'جست‌وجوی زنده در AniList، TVMaze، iTunes و Open Library با پوستر واقعی'
+              ? 'جست‌وجوی زنده در IMDb / Cinemeta، AniList، TVMaze و Open Library با پوستر واقعی'
               : 'متصل به هوش مصنوعی و جست‌وجوی گوگل بر اساس سلیقهٔ شخصی تو'}
           </small>
         </div>
@@ -201,8 +229,8 @@ export default function AiDiscover({
           onChange={(e) => setQuery(e.target.value)}
           placeholder={
             modeScope === 'book'
-              ? 'نام کتاب، نویسنده یا موضوع (انگلیسی نتایج بیشتری دارد)…'
-              : 'نام فیلم، سریال یا انیمه (مثلاً Interstellar یا Frieren)…'
+              ? 'نام کتاب، نویسنده یا موضوع (فارسی یا انگلیسی)…'
+              : 'نام فیلم، سریال یا انیمه (فارسی یا انگلیسی، مثلاً Interstellar یا شازده کوچولو)…'
           }
           enterKeyHint="search"
         />

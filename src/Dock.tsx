@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, ReactNode, PointerEvent as PE } from 'react'
+import { Ico } from './Icons'
 export type Pos='bc'|'bl'|'br'|'ml'|'mr'|'tl'|'tr'
 export type Pref={min:boolean;pos:Pos}
 const KEY='lunar-dock',POS:Pos[]=['bc','br','mr','tr','tl','ml','bl']
@@ -27,6 +28,6 @@ export default function Dock({children,auto,resetKey,onReserve}:{children:ReactN
   const move=(e:PE)=>{const d=dr.current;if(!d)return;if(!d.moved&&Math.hypot(e.clientX-d.sx,e.clientY-d.sy)>10)d.moved=true;if(d.moved)setDp({x:e.clientX,y:e.clientY})}
   const up=(e:PE)=>{const d=dr.current;dr.current=null;if(d&&d.moved){setPref({...pref,pos:snap(e.clientX,e.clientY,window.innerWidth,window.innerHeight)});setDp(null)}else{setDp(null);if(pref.min)setPref({...pref,min:false});else setEx(true)}}
   return <div ref={ref} className={'dockw d-'+pref.pos+(isMin?' dk-min':'')+(dp?' dk-drag':'')} style={dp?{left:dp.x-24,top:dp.y-24,right:'auto',bottom:'auto',transform:'none'}:undefined}>
-    {isMin?<button className="dkmini" aria-label="open menu bar" title="منوی پایین" onPointerDown={down} onPointerMove={move} onPointerUp={up} onPointerCancel={()=>{dr.current=null;setDp(null)}}>🌙</button>
+    {isMin?<button className="dkmini" aria-label="open menu bar" title="منوی پایین" onPointerDown={down} onPointerMove={move} onPointerUp={up} onPointerCancel={()=>{dr.current=null;setDp(null)}}><Ico k="moon" size={28}/></button>
       :<nav className="dock" onClick={e=>{if(auto&&(e.target as HTMLElement).closest&&(e.target as HTMLElement).closest('button')&&!(e.target as HTMLElement).closest('.dkctl'))setEx(false)}}>{children}
         <span className="dksep" aria-hidden="true"/><button className="dkctl" aria-label="move menu bar" title={'جابه‌جایی نوار ('+NAMES[pref.pos]+')'} onClick={cycle}>⇄</button><button className="dkctl" aria-label="minimize menu bar" title="کوچک‌کردن" onClick={()=>{setEx(false);setPref({...pref,min:true})}}>⌄</button></nav>}</div>}

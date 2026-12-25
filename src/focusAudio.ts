@@ -288,6 +288,26 @@ export class FocusAudioEngine {
     })
   }
 
+  pageFlip() {
+    if (this.muted || !this.ctx || !this.master || this.ctx.state !== 'running') return
+    const now = this.ctx.currentTime
+    const buf = makeNoiseBuffer(this.ctx, 'white', 0.22)
+    const src = this.ctx.createBufferSource()
+    src.buffer = buf
+    const bp = this.ctx.createBiquadFilter()
+    bp.type = 'bandpass'
+    bp.frequency.setValueAtTime(1400, now)
+    bp.frequency.exponentialRampToValueAtTime(620, now + 0.18)
+    bp.Q.value = 1.4
+    const g = this.ctx.createGain()
+    g.gain.setValueAtTime(0.0001, now)
+    g.gain.exponentialRampToValueAtTime(0.055, now + 0.04)
+    g.gain.exponentialRampToValueAtTime(0.0001, now + 0.2)
+    src.connect(bp).connect(g).connect(this.master)
+    src.start(now)
+    src.stop(now + 0.22)
+  }
+
   dispose() {
     this.timers.forEach((t) => window.clearInterval(t))
     this.timers = []

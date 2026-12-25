@@ -555,6 +555,46 @@ function moodToSubject(mood: string): string {
   return ['fantasy', 'science_fiction', 'classic_literature', 'psychology', 'fiction', 'history'][Math.floor(Math.random() * 6)]
 }
 
+function moodToMovieGenre(mood: string): string {
+  if (/آرام|حال‌خوب/.test(mood)) return 'Comedy'
+  if (/هیجان/.test(mood)) return 'Action'
+  if (/عمیق|تأمل/.test(mood)) return 'Drama'
+  if (/فانتزی|جادو/.test(mood)) return 'Fantasy'
+  if (/عاشقانه/.test(mood)) return 'Romance'
+  if (/رازآلود|جنایی/.test(mood)) return 'Mystery'
+  return ''
+}
+
+function moodToAnimeGenre(mood: string): string {
+  if (/آرام|حال‌خوب/.test(mood)) return 'Slice of Life'
+  if (/هیجان/.test(mood)) return 'Action'
+  if (/عمیق|تأمل/.test(mood)) return 'Drama'
+  if (/فانتزی|جادو/.test(mood)) return 'Fantasy'
+  if (/عاشقانه/.test(mood)) return 'Romance'
+  if (/رازآلود|جنایی/.test(mood)) return 'Mystery'
+  return ''
+}
+
+const hasPersian = (s: string) => /[\u0600-\u06FF]/.test(s)
+
+async function resolveSearchQuery(query: string): Promise<string> {
+  const q = query.trim()
+  if (!q || !hasPersian(q)) return q
+  try {
+    const data = (await fetchJsonWithTimeout(
+      `https://fa.wikipedia.org/w/api.php?action=query&generator=search&gsrsearch=${encodeURIComponent(q)}&gsrlimit=1&prop=langlinks&lllang=en&format=json&origin=*`,
+      undefined,
+      4500
+    )) as { query?: { pages?: Record<string, { langlinks?: Array<{ '*': string }> }> } }
+    const page = Object.values(data?.query?.pages || {})[0]
+    const en = page?.langlinks?.[0]?.['*']
+    if (en) return en.replace(/\s*\([^)]*\)\s*$/, '').trim() || q
+  } catch {
+    // Fall back to original query silently
+  }
+  return q
+}
+
 function shuffle<T>(arr: T[]): T[] {
   const out = [...arr]
   for (let i = out.length - 1; i > 0; i--) {
@@ -580,8 +620,8 @@ async function fetchJsonWithTimeout(url: string, init?: RequestInit, ms = 7500):
 
 async function discoverAnimeWeb(query: string, mode: string, mood: string): Promise<WebDiscoverItem[]> {
   const isSearch = mode === 'search' && query.trim().length > 0
-  const page = isSearch ? 1 : 1 + Math.floor(Math.random() * 4)
-  const moodTag = moodToEnglishTerm(mood)
+  const animeGenre = isSearch ? '' : moodToAnimeGenre(mood)
+  const page = isSearch ? 1 : 1 + Math.floor(Math.random() * (animeGenre ? 3 : 5))
   const gql = isSearch
     ? `query ($search: String) {
         Page(page: 1, perPage: 8) {
@@ -591,15 +631,28 @@ async function discoverAnimeWeb(query: string, mode: string, mood: string): Prom
           }
         }
       }`
-    : `query ($page: Int) {
-        Page(page: $page, perPage: 16) {
-          media(type: ANIME, averageScore_greater: 78, sort: [SCORE_DESC, POPULARITY_DESC], isAdult: false) {
-            id title { english romaji } averageScore episodes seasonYear genres description(asHtml: false)
-            format coverImage { extraLarge large } siteUrl studios(isMain: true) { nodes { name } }
+    : animeGenre
+      ? `query ($page: Int, $genre: String) {
+          Page(page: $page, perPage: 16) {
+            media(type: ANIME, genre: $genre, averageScore_greater: 74, sort: [SCORE_DESC, POPULARITY_DESC], isAdult: false) {
+              id title { english romaji } averageScore episodes seasonYear genres description(asHtml: false)
+              format coverImage { extraLarge large } siteUrl studios(isMain: true) { nodes { name } }
+            }
           }
-        }
-      }`
-  const variables = isSearch ? { search: query.trim() } : { page }
+        }`
+      : `query ($page: Int) {
+          Page(page: $page, perPage: 16) {
+            media(type: ANIME, averageScore_greater: 78, sort: [SCORE_DESC, POPULARITY_DESC], isAdult: false) {
+              id title { english romaji } averageScore episodes seasonYear genres description(asHtml: false)
+              format coverImage { extraLarge large } siteUrl studios(isMain: true) { nodes { name } }
+            }
+          }
+        }`
+  const variables = isSearch
+    ? { search: query.trim() }
+    : animeGenre
+      ? { page, genre: animeGenre }
+      : { page }
   const data = (await fetchJsonWithTimeout('https://graphql.anilist.co', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
@@ -628,7 +681,7 @@ async function discoverAnimeWeb(query: string, mode: string, mood: string): Prom
     const orig = m.title?.romaji || ''
     const score = m.averageScore ? (m.averageScore / 10).toFixed(1) + '/10 AniList' : ''
     const gRaw = (m.genres || []).join(' ')
-    const genre = moodTag && gRaw ? mapGenreFa(gRaw, 'انیمیشن') : 'انیمیشن'
+    const genre = gRaw ? mapGenreFa(gRaw, 'انیمیشن') : 'انیمیشن'
     return {
       title: t,
       originalTitle: orig && orig !== t ? orig : '',
@@ -727,44 +780,138 @@ async function discoverSeriesWeb(query: string, mode: string, mood: string): Pro
     .filter((x) => x.title.length > 0)
 }
 
-async function discoverMoviesWeb(query: string, mode: string, mood: string): Promise<WebDiscoverItem[]> {
-  const isSearch = mode === 'search' && query.trim().length > 0
-  const seedTerms = ['academy award', 'studio ghibli', 'christopher nolan', 'sci fi classic', 'mystery thriller', 'romance drama', 'fantasy adventure', 'animated masterpiece', 'best picture', 'french cinema']
-  const term = isSearch
-    ? query.trim()
-    : moodToEnglishTerm(mood) || seedTerms[Math.floor(Math.random() * seedTerms.length)]
-  const data = (await fetchJsonWithTimeout(
-    `https://itunes.apple.com/search?term=${encodeURIComponent(term)}&media=movie&entity=movie&limit=18&country=US`
-  )) as {
-    results?: Array<{
-      trackName?: string
-      artistName?: string
-      releaseDate?: string
-      primaryGenreName?: string
-      longDescription?: string
-      shortDescription?: string
-      artworkUrl100?: string
-      trackViewUrl?: string
-    }>
-  }
-  const rows = (data?.results || []).filter((m) => m.trackName && m.artworkUrl100)
-  const pool = isSearch ? rows : shuffle(rows)
-  return pool.slice(0, mode === 'surprise' ? 2 : 5).map((m) => ({
-    title: String(m.trackName || ''),
+type CinemetaMovie = {
+  id?: string
+  imdb_id?: string
+  name?: string
+  releaseInfo?: string
+  year?: string
+  imdbRating?: string
+  genres?: string[]
+  genre?: string[]
+  director?: string[]
+  description?: string
+  awards?: string
+  poster?: string
+}
+
+function mapCinemetaMovie(m: CinemetaMovie, isSearch: boolean): WebDiscoverItem {
+  const id = m.imdb_id || m.id || ''
+  const genres = m.genres || m.genre || []
+  const poster = /^tt\d+$/.test(id)
+    ? `https://images.metahub.space/poster/medium/${id}/img`
+    : m.poster || undefined
+  const rating = m.imdbRating ? `${m.imdbRating}/10 IMDb` : ''
+  return {
+    title: String(m.name || ''),
     originalTitle: '',
     kind: 'movie' as const,
-    author: m.artistName || '',
-    year: String(m.releaseDate || '').slice(0, 4),
-    genre: mapGenreFa(m.primaryGenreName, 'درام'),
-    rating: m.primaryGenreName ? `${m.primaryGenreName}` : '',
+    author: (m.director || []).slice(0, 2).join('، '),
+    year: String(m.year || m.releaseInfo || '').slice(0, 4),
+    genre: mapGenreFa(genres[0], 'درام'),
+    rating,
     pages: 0,
     total: 0,
-    blurb: stripHtml(m.longDescription || m.shortDescription, 250),
-    why: 'انتخاب‌شده به‌صورت زنده از آرشیو فیلم‌های iTunes',
-    poster: m.artworkUrl100 ? m.artworkUrl100.replace('100x100bb', '600x600bb') : undefined,
-    url: m.trackViewUrl || undefined,
-    source: 'iTunes Movies',
-  }))
+    blurb: stripHtml(m.description, 250),
+    why: m.awards
+      ? m.awards.slice(0, 120)
+      : isSearch
+        ? 'یافت‌شده به‌صورت زنده از پایگاه IMDb / Cinemeta'
+        : m.imdbRating
+          ? `فیلم تحسین‌شده با امتیاز ${m.imdbRating} در IMDb`
+          : 'انتخاب‌شده به‌صورت زنده از برترین‌های IMDb / Cinemeta',
+    poster,
+    url: /^tt\d+$/.test(id) ? `https://www.imdb.com/title/${id}/` : undefined,
+    source: 'IMDb / Cinemeta',
+  }
+}
+
+async function discoverMoviesWeb(query: string, mode: string, mood: string): Promise<WebDiscoverItem[]> {
+  const isSearch = mode === 'search' && query.trim().length > 0
+  const limit = mode === 'surprise' ? 2 : 5
+  try {
+    if (isSearch) {
+      const data = (await fetchJsonWithTimeout(
+        `https://v3-cinemeta.strem.io/catalog/movie/top/search=${encodeURIComponent(query.trim())}.json`
+      )) as { metas?: CinemetaMovie[] }
+      const hits = (data?.metas || []).filter((m) => m.name && (m.id || m.imdb_id)).slice(0, 6)
+      if (hits.length) {
+        const enriched = await Promise.all(
+          hits.slice(0, 5).map(async (h) => {
+            const id = h.imdb_id || h.id || ''
+            if (!/^tt\d+$/.test(id)) return h
+            try {
+              const det = (await fetchJsonWithTimeout(
+                `https://v3-cinemeta.strem.io/meta/movie/${id}.json`,
+                undefined,
+                4000
+              )) as { meta?: CinemetaMovie }
+              return det?.meta ? { ...h, ...det.meta } : h
+            } catch {
+              return h
+            }
+          })
+        )
+        return enriched.map((m) => mapCinemetaMovie(m, true)).filter((x) => x.title.length > 0)
+      }
+    } else {
+      const genre = moodToMovieGenre(mood)
+      const url = genre
+        ? `https://cinemeta-catalogs.strem.io/top/catalog/movie/top/genre=${encodeURIComponent(genre)}.json`
+        : 'https://cinemeta-catalogs.strem.io/top/catalog/movie/top.json'
+      const data = (await fetchJsonWithTimeout(url)) as { metas?: CinemetaMovie[] }
+      let rows = (data?.metas || []).filter((m) => m.name && (m.id || m.imdb_id))
+      const rated = rows.filter((m) => parseFloat(m.imdbRating || '0') >= 7.2)
+      if (rated.length >= limit) rows = rated
+      if (rows.length) {
+        return shuffle(rows).slice(0, limit).map((m) => mapCinemetaMovie(m, false))
+      }
+    }
+  } catch {
+    // Fall through to Apple Top Movies RSS backup
+  }
+
+  // Backup: Apple iTunes Top Movies RSS feed (works live without key)
+  const rss = (await fetchJsonWithTimeout(
+    'https://itunes.apple.com/us/rss/topmovies/limit=25/json'
+  )) as {
+    feed?: {
+      entry?: Array<{
+        'im:name'?: { label?: string }
+        'im:artist'?: { label?: string }
+        'im:releaseDate'?: { label?: string }
+        'im:image'?: Array<{ label?: string }>
+        category?: { attributes?: { label?: string } }
+        summary?: { label?: string }
+        id?: { label?: string }
+      }>
+    }
+  }
+  const entries = (rss?.feed?.entry || []).filter((e) => e['im:name']?.label)
+  const qLow = query.trim().toLowerCase()
+  const filtered = isSearch ? entries.filter((e) => (e['im:name']?.label || '').toLowerCase().includes(qLow)) : entries
+  return shuffle(filtered.length ? filtered : entries)
+    .slice(0, limit)
+    .map((e) => {
+      const imgs = e['im:image'] || []
+      const bestImg = imgs[imgs.length - 1]?.label
+      return {
+        title: String(e['im:name']?.label || ''),
+        originalTitle: '',
+        kind: 'movie' as const,
+        author: e['im:artist']?.label || '',
+        year: String(e['im:releaseDate']?.label || '').slice(0, 4),
+        genre: mapGenreFa(e.category?.attributes?.label, 'درام'),
+        rating: e.category?.attributes?.label || 'Top Chart',
+        pages: 0,
+        total: 0,
+        blurb: stripHtml(e.summary?.label, 250),
+        why: 'از فیلم‌های پرفروش و محبوب روز در جدول جهانی iTunes',
+        poster: bestImg ? bestImg.replace(/\d+x\d+bb/, '600x600bb') : undefined,
+        url: e.id?.label || undefined,
+        source: 'iTunes Top',
+      }
+    })
 }
 
 async function discoverBooksWeb(query: string, mode: string, mood: string): Promise<WebDiscoverItem[]> {
@@ -803,20 +950,27 @@ async function discoverBooksWeb(query: string, mode: string, mood: string): Prom
   }
 
   const subject = moodToSubject(mood)
-  const offset = Math.floor(Math.random() * 45)
-  const data = (await fetchJsonWithTimeout(
-    `https://openlibrary.org/subjects/${encodeURIComponent(subject)}.json?limit=18&offset=${offset}`
-  )) as {
-    works?: Array<{
-      key?: string
-      title?: string
-      authors?: Array<{ name?: string }>
-      first_publish_year?: number
-      cover_id?: number
-      subject?: string[]
-    }>
+  const fetchSubject = async (offset: number) => {
+    const data = (await fetchJsonWithTimeout(
+      `https://openlibrary.org/subjects/${encodeURIComponent(subject)}.json?limit=18&offset=${offset}`
+    )) as {
+      works?: Array<{
+        key?: string
+        title?: string
+        authors?: Array<{ name?: string }>
+        first_publish_year?: number
+        cover_id?: number
+        subject?: string[]
+      }>
+    }
+    return (data?.works || []).filter((w) => w.title)
   }
-  const works = (data?.works || []).filter((w) => w.title && w.cover_id)
+
+  let works = await fetchSubject(Math.floor(Math.random() * 40))
+  const withCovers = works.filter((w) => w.cover_id)
+  if (withCovers.length >= 2) works = withCovers
+  if (!works.length) works = await fetchSubject(0)
+
   return shuffle(works).slice(0, mode === 'surprise' ? 2 : 5).map((w) => ({
     title: String(w.title || ''),
     originalTitle: '',
@@ -840,10 +994,11 @@ app.post('/api/discover/web', async (req, res) => {
   const kind = ['book', 'movie', 'series', 'anime', 'any'].includes(kindRaw) ? kindRaw : 'any'
   const modeRaw = sanitizeText(req.body?.mode, 20)
   const mode = ['recommend', 'surprise', 'search'].includes(modeRaw) ? modeRaw : 'surprise'
-  const query = sanitizeText(req.body?.query, 200)
+  const rawQuery = sanitizeText(req.body?.query, 200)
   const mood = sanitizeText(req.body?.mood, 120)
 
   try {
+    const query = mode === 'search' ? await resolveSearchQuery(rawQuery) : rawQuery
     let items: WebDiscoverItem[] = []
     if (kind === 'book') {
       items = await discoverBooksWeb(query, mode, mood)
