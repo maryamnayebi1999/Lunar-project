@@ -6,7 +6,7 @@ import { Ring, Stat, Stats } from '../ui'
 import Pomodoro from './Pomodoro'
 import PomoReport from './PomoReport'
 export const CATS=['پزشکی عمومی','پزشکی زیبایی','انگلیسی','اسپانیایی','برنامه‌نویسی و پایتون','توسعه حرفه‌ای','کارها و پروژه‌ها']
-export default function Workspace({sub}:{sub:string}){
+export default function Workspace({sub,opn}:{sub:string;opn?:(id:string)=>void}){
   const{s,set}=useS();const[tab,setTab]=useState(sub);useEffect(()=>setTab(sub),[sub])
   const[t,setT]=useState('');const[cat,setCat]=useState(CATS[0]);const[mins,setM]=useState(30);const[date,setD]=useState(todayIso());const[prio,setP]=useState<1|2|3>(2)
   const[sec,setSec]=useState(25*60);const[run,setRun]=useState(false);const[len,setLen]=useState(25);const done=useRef(false)
@@ -28,5 +28,5 @@ export default function Workspace({sub}:{sub:string}){
       <button onClick={()=>set(x=>({...x,tasks:x.tasks.filter(y=>y.id!==k.id)}))}>🗑</button></label>)}</div>:null})}</div>}
     {tab==='timer'&&<Pomodoro/>}
     {tab==='report'&&<PomoReport/>}
-    {tab==='world'&&<a className="card link" href="https://www.lofi.town/" target="_blank" rel="noopener noreferrer">🎧 Moon Focus World — باز شدن در تب جدید. این سایت خارجی است و با LUNAR همگام نمی‌شود؛ برای بازگشت همین تب را باز کنید.</a>}
+    {tab==='world'&&<div className="col"><button type="button" className="card link fr-launch-btn" onClick={()=>opn?.('focusroom')}><span>🌸 <b>ورود به اتاق تمرکز انیمه‌ای (داخلی)</b><small className="muted" style={{display:'block',marginTop:4}}>پنجرهٔ آفتابی/بارانی/ابری/بادی، روز و شب، قهوهٔ بخاردار، گربهٔ خفته، تایمر روی تبلت و صداهای آرامش‌بخش</small></span><span>←</span></button><a className="card link" href="https://www.lofi.town/" target="_blank" rel="noopener noreferrer">🎧 Moon Focus World (lofi.town) — باز شدن در تب جدید. این سایت خارجی است و با LUNAR همگام نمی‌شود؛ برای بازگشت همین تب را باز کنید.</a></div>}
   </div>}
