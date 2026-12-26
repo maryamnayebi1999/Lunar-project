@@ -1,4 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, ReactNode } from 'react'
+import { idbReadState, idbWriteState, requestPersistentStorage, shouldMirrorLocal } from './idbStore'
 export type Book={id:string;title:string;author:string;category:string;status:'toread'|'reading'|'done';progress:number;fav:boolean;notes:string;cover?:string;photo?:string;pages?:number;page?:number;readMin?:number;startDate?:string;endDate?:string;rating?:number}
 export type Task={id:string;title:string;cat:string;date:string;mins:number;prio:1|2|3;done:boolean;start?:string;end?:string;repeat?:'none'|'daily'|'weekly';doneDates?:string[]}
 export type Product={id:string;name:string;brand:string;cat:string;skin:string;actives:string;howto:string;fav:boolean;notes:string;img?:string}
@@ -98,11 +99,66 @@ const Ctx=createContext<{s:State;set:(f:(s:State)=>State)=>void}>(null as any)
 let quotaWarned=false
 export function Provider({children}:{children:ReactNode}){
   const[s,setS]=useState<State>(load)
-  const set=useCallback((f:(s:State)=>State)=>setS(f),[])
+  const set=useCallback((f:(s:State)=>State)=>{touchedRef.current=true;setS(f)},[])
   const latest=useRef(s);latest.current=s
   const timer=useRef(0)
-  const flush=useCallback(()=>{try{localStorage.setItem(KEY,JSON.stringify(latest.current));quotaWarned=false}catch(e){if(!quotaWarned){quotaWarned=true;alert('حافظهٔ مرورگر پر است و آخرین تغییرات ذخیره نشد. از تنظیمات پشتیبان بگیرید و عکس‌ها یا نقاشی‌های سنگین را حذف کنید.')}}},[])
-  useEffect(()=>{window.clearTimeout(timer.current);timer.current=window.setTimeout(flush,500)},[s,flush])
+  const hydratedRef=useRef(false)
+  const touchedRef=useRef(false)
+  const persistRequestedRef=useRef(false)
+
+  const flush=useCallback(()=>{
+    if(!hydratedRef.current)return
+    let raw=''
+    try{raw=JSON.stringify(latest.current)}catch{return}
+    if(shouldMirrorLocal(raw)){
+      try{localStorage.setItem(KEY,raw)}catch{}
+    }
+    if(!persistRequestedRef.current){
+      persistRequestedRef.current=true
+      void requestPersistentStorage()
+    }
+    void idbWriteState(raw).then(ok=>{
+      if(ok){quotaWarned=false;return}
+      try{localStorage.setItem(KEY,raw);quotaWarned=false}catch{
+        if(!quotaWarned){
+          quotaWarned=true
+          alert('حافظهٔ مرورگر پر است و آخرین تغییرات ذخیره نشد. از تنظیمات پشتیبان بگیرید و عکس‌های سنگین را حذف کنید.')
+        }
+      }
+    })
+  },[])
+
+  // Hydrate authoritative expanded state from IndexedDB and migrate legacy localStorage data seamlessly
+  useEffect(()=>{
+    let active=true
+    void idbReadState().then(idbRaw=>{
+      if(!active)return
+      if(idbRaw){
+        const localRaw=(()=>{try{return localStorage.getItem(KEY)||''}catch{return ''}})()
+        // Prefer IndexedDB whenever user hasn't modified state yet and either IDB has more data or localStorage was empty/capped
+        if(!touchedRef.current && (!localRaw || idbRaw.length >= localRaw.length)){
+          try{
+            const parsed=norm(JSON.parse(idbRaw))
+            setS(parsed)
+          }catch(e){console.error(e)}
+        }
+      }else{
+        try{
+          const legacy=localStorage.getItem(KEY)
+          if(legacy)void idbWriteState(legacy)
+        }catch{}
+      }
+      hydratedRef.current=true
+      if(touchedRef.current)flush()
+    })
+    return()=>{active=false}
+  },[flush])
+
+  useEffect(()=>{
+    if(!hydratedRef.current)return
+    window.clearTimeout(timer.current)
+    timer.current=window.setTimeout(flush,420)
+  },[s,flush])
   useEffect(()=>{const hide=()=>{if(document.visibilityState==='hidden')flush()};window.addEventListener('pagehide',flush);document.addEventListener('visibilitychange',hide);return()=>{window.removeEventListener('pagehide',flush);document.removeEventListener('visibilitychange',hide)}},[flush])
   const value=useMemo(()=>({s,set}),[s,set])
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>
