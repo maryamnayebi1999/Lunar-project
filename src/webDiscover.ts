@@ -1,4 +1,15 @@
 import type { DiscoverItem, DiscoverKind } from './AiDiscover'
+import {
+  CATEGORY_GBOOKS_QUERY,
+  CATEGORY_WIKI_QUERY,
+  dedupeMediaResults,
+  hasPersian,
+  pickCuratedPersianBooks,
+  resolvePersianToEnglish,
+  searchGoogleBooksPersian,
+  searchPersianWikipediaBooks,
+  searchPersianWikipediaMovies,
+} from './persianMedia'
 
 type Source = { url: string; title: string }
 
@@ -79,7 +90,20 @@ function moodToSeriesTerm(mood: string): string {
   return ''
 }
 
-function moodToSubject(mood: string): string {
+function categoryToSubject(category: string, mood: string): string {
+  if (category === 'فانتزی') return 'fantasy'
+  if (category === 'روانشناسی') return 'psychology'
+  if (category === 'تاریخ') return 'history'
+  if (category === 'علمی') return 'science'
+  if (category === 'فلسفه') return 'philosophy'
+  if (category === 'شعر') return 'poetry'
+  if (category === 'جنایی و معمایی') return 'mystery'
+  if (category === 'کلاسیک') return 'classic_literature'
+  if (category === 'کودک') return 'children'
+  if (category === 'هنر') return 'art'
+  if (category === 'آشپزی') return 'cooking'
+  if (category === 'مذهبی') return 'religion'
+  if (category === 'توسعهٔ فردی') return 'self-help'
   if (/آرام|حال‌خوب/.test(mood)) return 'cozy_mystery'
   if (/هیجان/.test(mood)) return 'adventure'
   if (/عمیق|تأمل/.test(mood)) return 'philosophy'
@@ -110,24 +134,6 @@ async function fetchJson(url: string, init?: RequestInit, ms = 7500): Promise<un
   } finally {
     window.clearTimeout(t)
   }
-}
-
-async function resolvePersianQuery(query: string): Promise<string> {
-  const q = query.trim()
-  if (!q || !/[\u0600-\u06FF]/.test(q)) return q
-  try {
-    const d = (await fetchJson(
-      `https://fa.wikipedia.org/w/api.php?action=query&generator=search&gsrsearch=${encodeURIComponent(q)}&gsrlimit=1&prop=langlinks&lllang=en&format=json&origin=*`,
-      undefined,
-      4500
-    )) as { query?: { pages?: Record<string, { langlinks?: Array<{ '*': string }> }> } }
-    const p = Object.values(d?.query?.pages || {})[0]
-    const en = p?.langlinks?.[0]?.['*']
-    if (en) return en.replace(/\s*\([^)]*\)\s*$/, '').trim() || q
-  } catch {
-    // Keep original query
-  }
-  return q
 }
 
 type CinemetaMovie = {
@@ -169,6 +175,42 @@ function mapMovie(m: CinemetaMovie, isSearch: boolean): DiscoverItem {
     poster: /^tt\d+$/.test(id) ? `https://images.metahub.space/poster/medium/${id}/img` : m.poster || undefined,
     url: /^tt\d+$/.test(id) ? `https://www.imdb.com/title/${id}/` : undefined,
     source: 'IMDb / Cinemeta',
+  }
+}
+
+async function fetchPersianMoviesDiscover(rawQuery: string, mode: string, kindFilter: DiscoverKind): Promise<DiscoverItem[]> {
+  const q = rawQuery.trim() || (kindFilter === 'series' ? 'سریال ایرانی برتر' : kindFilter === 'anime' ? 'انیمیشن محبوب' : 'فیلم برگزیده اسکار')
+  try {
+    const hits = await searchPersianWikipediaMovies(q, mode === 'surprise' ? 6 : 6)
+    const filtered =
+      kindFilter === 'series'
+        ? hits.filter((h) => h.kind === 'series' || /سریال/.test(h.desc || ''))
+        : kindFilter === 'movie'
+          ? hits.filter((h) => h.kind !== 'series')
+          : kindFilter === 'anime'
+            ? hits.filter((h) => h.genre === 'انیمیشن' || /انیمیشن|انیمه/.test(h.desc || ''))
+            : hits
+    const finalList = filtered.length ? filtered : hits
+    const picked = mode === 'surprise' ? shuffle(finalList).slice(0, 2) : finalList.slice(0, 5)
+    return picked.map((it) => ({
+      title: it.title,
+      originalTitle: it.originalTitle || '',
+      kind: it.genre === 'انیمیشن' ? 'anime' : it.kind === 'series' ? 'series' : 'movie',
+      author: it.sub.replace(/\s*·\s*ویکی‌پدیای فارسی$/, ''),
+      year: it.year,
+      genre: it.genre || 'درام',
+      rating: '',
+      pages: 0,
+      total: 0,
+      blurb: it.desc || '',
+      why: 'یافت‌شده از ویکی‌پدیای فارسی با عنوان شناخته‌شده در ایران',
+      poster: it.cover,
+      url: it.url,
+      source: 'ویکی‌پدیای فارسی',
+      hasPersian: true,
+    }))
+  } catch {
+    return []
   }
 }
 
@@ -342,31 +384,146 @@ async function discoverAnimeDirect(query: string, mode: string, mood: string): P
   }).filter((x) => x.title.length > 0)
 }
 
-async function discoverBooksDirect(query: string, mode: string, mood: string): Promise<DiscoverItem[]> {
+async function fetchPersianBooksDiscover(opts: {
+  rawQuery: string
+  category: string
+  mode: 'recommend' | 'search' | 'surprise'
+}): Promise<DiscoverItem[]> {
+  const { rawQuery, category, mode } = opts
+  const isSearch = mode === 'search' && rawQuery.trim().length > 0
+  const wikiQ = isSearch ? rawQuery.trim() : CATEGORY_WIKI_QUERY[category] || `${category || 'رمان'} کتاب ترجمه فارسی`
+  const gbQ = isSearch ? rawQuery.trim() : CATEGORY_GBOOKS_QUERY[category] || category || 'رمان'
+
+  const merged: DiscoverItem[] = []
+
+  // First include curated verified Persian-translated books for this exact category / query
+  const curated = pickCuratedPersianBooks({
+    category: isSearch ? undefined : category,
+    query: isSearch ? rawQuery : undefined,
+    limit: mode === 'surprise' ? 20 : 10,
+  })
+  const curatedPicked = mode === 'surprise' ? shuffle(curated).slice(0, 2) : isSearch ? curated : shuffle(curated).slice(0, 4)
+
+  if (!isSearch || curated.some((b) => (b.title + b.author + b.originalTitle).toLowerCase().includes(rawQuery.toLowerCase().trim()))) {
+    for (const b of curatedPicked) {
+      merged.push({
+        title: b.title,
+        originalTitle: b.originalTitle,
+        kind: 'book',
+        author: b.author,
+        translator: `${b.translator} · ${b.publisher}`,
+        year: b.year,
+        genre: b.category,
+        rating: b.rating,
+        pages: b.pages,
+        total: 0,
+        blurb: b.blurb,
+        why: b.why,
+        source: 'ترجمهٔ فارسی برگزیده',
+        hasPersian: true,
+      })
+    }
+  }
+
+  // Query live Persian Wikipedia + Google Books (langRestrict=fa) in parallel
+  const [faWikiRes, faGbRes] = await Promise.allSettled([
+    searchPersianWikipediaBooks(wikiQ, 5),
+    searchGoogleBooksPersian(gbQ, { limit: 5, category: category || undefined }),
+  ])
+
+  if (faWikiRes.status === 'fulfilled') {
+    for (const it of faWikiRes.value) {
+      merged.push({
+        title: it.title,
+        originalTitle: it.originalTitle || '',
+        kind: 'book',
+        author: it.sub === 'ویکی‌پدیای فارسی' ? '' : it.sub,
+        translator: it.translator || '',
+        year: it.year,
+        genre: category && !isSearch ? category : it.genre || 'رمان',
+        rating: '',
+        pages: it.pages || 0,
+        total: 0,
+        blurb: it.desc || '',
+        why: 'یافت‌شده از منبع زندهٔ ویکی‌پدیای فارسی',
+        poster: it.cover,
+        url: it.url,
+        source: 'ویکی‌پدیای فارسی',
+        hasPersian: true,
+      })
+    }
+  }
+
+  if (faGbRes.status === 'fulfilled') {
+    for (const it of faGbRes.value) {
+      merged.push({
+        title: it.title,
+        originalTitle: '',
+        kind: 'book',
+        author: it.sub === 'نسخهٔ فارسی' ? '' : it.sub,
+        translator: '',
+        year: it.year,
+        genre: category && !isSearch ? category : it.genre || 'رمان',
+        rating: '',
+        pages: it.pages || 0,
+        total: 0,
+        blurb: it.desc || '',
+        why: 'یافت‌شده از نسخهٔ فارسی Google Books',
+        poster: it.cover,
+        url: it.url,
+        source: 'Google Books فارسی',
+        hasPersian: true,
+      })
+    }
+  }
+
+  const deduped = dedupeMediaResults(merged)
+  return mode === 'surprise' ? shuffle(deduped).slice(0, 2) : deduped.slice(0, 6)
+}
+
+async function discoverBooksDirect(
+  query: string,
+  mode: string,
+  mood: string,
+  category: string,
+  persianOnly: boolean,
+  rawQuery: string
+): Promise<DiscoverItem[]> {
+  if (persianOnly) {
+    return fetchPersianBooksDiscover({
+      rawQuery: rawQuery || query,
+      category,
+      mode: mode as 'recommend' | 'search' | 'surprise',
+    })
+  }
+
   const isSearch = mode === 'search' && query.length > 0
   if (isSearch) {
     const data = (await fetchJson(
       `https://openlibrary.org/search.json?q=${encodeURIComponent(query)}&limit=12&fields=key,title,author_name,first_publish_year,number_of_pages_median,cover_i,subject,ratings_average`
     )) as { docs?: Array<Record<string, any>> }
-    return (data?.docs || []).slice(0, 6).map((d) => ({
-      title: String(d.title || ''),
-      originalTitle: '',
-      kind: 'book' as const,
-      author: (d.author_name || []).slice(0, 2).join('، '),
-      year: d.first_publish_year ? String(d.first_publish_year) : '',
-      genre: mapGenreFa((d.subject || [])[0], 'رمان'),
-      rating: d.ratings_average ? `${Number(d.ratings_average).toFixed(1)}/5 OpenLibrary` : '',
-      pages: d.number_of_pages_median || 0,
-      total: 0,
-      blurb: d.subject?.length ? `موضوع‌ها: ${d.subject.slice(0, 4).join(' · ')}` : '',
-      why: 'یافت‌شده به‌صورت زنده از کتابخانهٔ جهانی Open Library',
-      poster: d.cover_i ? `https://covers.openlibrary.org/b/id/${d.cover_i}-L.jpg` : undefined,
-      url: d.key ? `https://openlibrary.org${d.key}` : undefined,
-      source: 'Open Library',
-    })).filter((x) => x.title.length > 0)
+    return (data?.docs || [])
+      .slice(0, 6)
+      .map((d) => ({
+        title: String(d.title || ''),
+        originalTitle: '',
+        kind: 'book' as const,
+        author: (d.author_name || []).slice(0, 2).join('، '),
+        year: d.first_publish_year ? String(d.first_publish_year) : '',
+        genre: category || mapGenreFa((d.subject || [])[0], 'رمان'),
+        rating: d.ratings_average ? `${Number(d.ratings_average).toFixed(1)}/5 OpenLibrary` : '',
+        pages: d.number_of_pages_median || 0,
+        total: 0,
+        blurb: d.subject?.length ? `موضوع‌ها: ${d.subject.slice(0, 4).join(' · ')}` : '',
+        why: 'یافت‌شده به‌صورت زنده از کتابخانهٔ جهانی Open Library',
+        poster: d.cover_i ? `https://covers.openlibrary.org/b/id/${d.cover_i}-L.jpg` : undefined,
+        url: d.key ? `https://openlibrary.org${d.key}` : undefined,
+        source: 'Open Library',
+      }))
+      .filter((x) => x.title.length > 0)
   }
 
-  const subject = moodToSubject(mood)
+  const subject = categoryToSubject(category, mood)
   const load = async (offset: number) => {
     const d = (await fetchJson(
       `https://openlibrary.org/subjects/${encodeURIComponent(subject)}.json?limit=18&offset=${offset}`
@@ -384,12 +541,14 @@ async function discoverBooksDirect(query: string, mode: string, mood: string): P
     kind: 'book' as const,
     author: (w.authors || []).map((a: { name?: string }) => a.name).filter(Boolean).slice(0, 2).join('، '),
     year: w.first_publish_year ? String(w.first_publish_year) : '',
-    genre: mapGenreFa(subject, 'رمان'),
+    genre: category || mapGenreFa(subject, 'رمان'),
     rating: '',
     pages: 0,
     total: 0,
-    blurb: w.subject?.length ? `محبوب در موضوع: ${w.subject.slice(0, 3).join(' · ')}` : `از مجموعهٔ برگزیدهٔ ${subject.replace('_', ' ')}`,
-    why: 'پیشنهاد شانسی زنده از آرشیو جهانی Open Library',
+    blurb: w.subject?.length
+      ? `محبوب در موضوع: ${w.subject.slice(0, 3).join(' · ')}`
+      : `از مجموعهٔ برگزیدهٔ ${subject.replace('_', ' ')}`,
+    why: 'پیشنهاد زنده از آرشیو جهانی Open Library',
     poster: w.cover_id ? `https://covers.openlibrary.org/b/id/${w.cover_id}-L.jpg` : undefined,
     url: w.key ? `https://openlibrary.org${w.key}` : undefined,
     source: 'Open Library',
@@ -401,28 +560,88 @@ export async function discoverWebDirect(opts: {
   mode: 'recommend' | 'search' | 'surprise'
   query: string
   mood: string
+  category?: string
+  persianOnly?: boolean
+  sourcePref?: 'all' | 'fa' | 'global'
 }): Promise<{ items: DiscoverItem[]; sources: Source[] }> {
-  const q = opts.mode === 'search' ? await resolvePersianQuery(opts.query) : opts.query.trim()
+  const rawQuery = opts.query.trim()
+  const isFaQuery = hasPersian(rawQuery)
+  const useFaSource = opts.sourcePref === 'fa' || (opts.kind === 'book' && opts.persianOnly)
+  const resolved = opts.mode === 'search' && isFaQuery ? (await resolvePersianToEnglish(rawQuery)).en : rawQuery
+  const category = (opts.category || '').trim()
+
   let items: DiscoverItem[] = []
   if (opts.kind === 'book') {
-    items = await discoverBooksDirect(q, opts.mode, opts.mood)
+    if (useFaSource) {
+      items = await fetchPersianBooksDiscover({ rawQuery, category, mode: opts.mode })
+      // If searching in Persian and want extra live covers, also merge global matches
+      if (opts.mode === 'search' && items.length < 3 && resolved) {
+        try {
+          const extra = await discoverBooksDirect(resolved, opts.mode, opts.mood, category, false, rawQuery)
+          items = dedupeMediaResults([...items, ...extra]).slice(0, 6)
+        } catch {}
+      }
+    } else {
+      items = await discoverBooksDirect(resolved, opts.mode, opts.mood, category, false, rawQuery)
+      if (opts.mode === 'search' && isFaQuery) {
+        const faItems = await fetchPersianBooksDiscover({ rawQuery, category, mode: 'search' })
+        items = dedupeMediaResults([...faItems, ...items]).slice(0, 6)
+      }
+    }
+  } else if (opts.sourcePref === 'fa') {
+    const faHits = await fetchPersianMoviesDiscover(rawQuery, opts.mode, opts.kind)
+    items = faHits
+    if (opts.mode === 'search' && faHits.length < 3 && resolved) {
+      try {
+        const extra =
+          opts.kind === 'anime'
+            ? await discoverAnimeDirect(resolved, opts.mode, opts.mood)
+            : opts.kind === 'series'
+              ? await discoverSeriesDirect(resolved, opts.mode, opts.mood)
+              : await discoverMoviesDirect(resolved, opts.mode, opts.mood)
+        items = dedupeMediaResults([...faHits, ...extra]).slice(0, 6)
+      } catch {}
+    }
   } else if (opts.kind === 'anime') {
-    items = await discoverAnimeDirect(q, opts.mode, opts.mood)
+    const [globalRes, faRes] = await Promise.allSettled([
+      discoverAnimeDirect(resolved, opts.mode, opts.mood),
+      opts.mode === 'search' && isFaQuery ? fetchPersianMoviesDiscover(rawQuery, opts.mode, 'anime') : Promise.resolve([]),
+    ])
+    items = dedupeMediaResults([
+      ...(faRes.status === 'fulfilled' ? faRes.value : []),
+      ...(globalRes.status === 'fulfilled' ? globalRes.value : []),
+    ]).slice(0, 6)
   } else if (opts.kind === 'series') {
-    items = await discoverSeriesDirect(q, opts.mode, opts.mood)
+    const [globalRes, faRes] = await Promise.allSettled([
+      discoverSeriesDirect(resolved, opts.mode, opts.mood),
+      opts.mode === 'search' && isFaQuery ? fetchPersianMoviesDiscover(rawQuery, opts.mode, 'series') : Promise.resolve([]),
+    ])
+    items = dedupeMediaResults([
+      ...(faRes.status === 'fulfilled' ? faRes.value : []),
+      ...(globalRes.status === 'fulfilled' ? globalRes.value : []),
+    ]).slice(0, 6)
   } else if (opts.kind === 'movie') {
-    items = await discoverMoviesDirect(q, opts.mode, opts.mood)
+    const [globalRes, faRes] = await Promise.allSettled([
+      discoverMoviesDirect(resolved, opts.mode, opts.mood),
+      opts.mode === 'search' && isFaQuery ? fetchPersianMoviesDiscover(rawQuery, opts.mode, 'movie') : Promise.resolve([]),
+    ])
+    items = dedupeMediaResults([
+      ...(faRes.status === 'fulfilled' ? faRes.value : []),
+      ...(globalRes.status === 'fulfilled' ? globalRes.value : []),
+    ]).slice(0, 6)
   } else {
     const res = await Promise.allSettled([
-      discoverMoviesDirect(q, opts.mode, opts.mood),
-      discoverSeriesDirect(q, opts.mode, opts.mood),
-      discoverAnimeDirect(q, opts.mode, opts.mood),
+      ...(opts.mode === 'search' && isFaQuery ? [fetchPersianMoviesDiscover(rawQuery, opts.mode, 'any')] : []),
+      discoverMoviesDirect(resolved, opts.mode, opts.mood),
+      discoverSeriesDirect(resolved, opts.mode, opts.mood),
+      discoverAnimeDirect(resolved, opts.mode, opts.mood),
     ])
     const merged: DiscoverItem[] = []
     for (const r of res) {
       if (r.status === 'fulfilled') merged.push(...r.value)
     }
-    items = opts.mode === 'surprise' ? shuffle(merged).slice(0, 3) : shuffle(merged).slice(0, 6)
+    const deduped = dedupeMediaResults(merged)
+    items = opts.mode === 'surprise' ? shuffle(deduped).slice(0, 3) : opts.mode === 'search' ? deduped.slice(0, 6) : shuffle(deduped).slice(0, 6)
   }
 
   const sources: Source[] = []

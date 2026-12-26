@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { Res, loadKeys, searchBooks, searchMovies, searchBeauty, toData } from './online'
+import { Res, SourceMode, loadKeys, searchBooks, searchMovies, searchBeauty, toData } from './online'
 
 export default function OnlineLookup({
   kind,
@@ -9,13 +9,15 @@ export default function OnlineLookup({
   onPick: (r: Res) => void
 }) {
   const [q, setQ] = useState('')
+  const [srcMode, setSrcMode] = useState<SourceMode>('all')
   const [res, setRes] = useState<Res[] | null>(null)
   const [busy, setBusy] = useState('')
   const [err, setErr] = useState('')
 
-  const run = async () => {
+  const run = async (overrideMode?: SourceMode) => {
     const v = q.trim()
     if (!v) return
+    const m = overrideMode || srcMode
     setBusy('s')
     setErr('')
     setRes(null)
@@ -23,12 +25,12 @@ export default function OnlineLookup({
       const keys = loadKeys()
       const r =
         kind === 'book'
-          ? await searchBooks(v, keys)
+          ? await searchBooks(v, keys, m)
           : kind === 'movie'
-            ? await searchMovies(v, keys)
+            ? await searchMovies(v, keys, m)
             : await searchBeauty(v)
       setRes(r)
-      if (!r.length) setErr('چیزی پیدا نشد؛ نام را کامل‌تر یا انگلیسی بنویس.')
+      if (!r.length) setErr('چیزی پیدا نشد؛ نام فارسی یا انگلیسی را کامل‌تر بنویس یا منبع را تغییر بده.')
     } catch {
       setErr('اتصال به اینترنت یا سرویس برقرار نشد.')
     } finally {
@@ -49,9 +51,33 @@ export default function OnlineLookup({
     <div className="olk">
       <div className="olh">
         <b>
-          🔎 جست‌وجوی سریع {kind === 'book' ? 'کتاب' : kind === 'movie' ? 'فیلم و سریال' : 'محصول آرایشی'}
+          جست‌وجوی سریع {kind === 'book' ? 'کتاب' : kind === 'movie' ? 'فیلم و سریال' : 'محصول آرایشی'}
         </b>
-        <small className="muted">منابع آزاد وب</small>
+        {kind !== 'beauty' ? (
+          <div className="ol-src-sw" role="group" aria-label="منبع جست‌وجو">
+            {(
+              [
+                ['all', 'همه'],
+                ['fa', 'منبع فارسی'],
+                ['global', 'جهانی'],
+              ] as const
+            ).map(([k, lbl]) => (
+              <button
+                key={k}
+                type="button"
+                className={srcMode === k ? 'on' : ''}
+                onClick={() => {
+                  setSrcMode(k)
+                  if (q.trim()) void run(k)
+                }}
+              >
+                {lbl}
+              </button>
+            ))}
+          </div>
+        ) : (
+          <small className="muted">منابع آزاد وب</small>
+        )}
       </div>
       <form
         className="olf"
@@ -65,10 +91,10 @@ export default function OnlineLookup({
           onChange={(e) => setQ(e.target.value)}
           placeholder={
             kind === 'book'
-              ? 'نام کتاب یا نویسنده (فارسی یا انگلیسی)'
+              ? 'نام کتاب یا نویسنده (فارسی یا انگلیسی، مثلاً شازده کوچولو)'
               : kind === 'movie'
-                ? 'نام فیلم یا سریال (انگلیسی دقیق‌تر است)'
-                : 'نام و برند محصول (انگلیسی، مثلاً The Ordinary serum)'
+                ? 'نام فیلم یا سریال (فارسی یا انگلیسی، مثلاً میان‌ستاره‌ای یا جدایی نادر)'
+                : 'نام و برند محصول (انگلیسی)'
           }
           enterKeyHint="search"
         />
@@ -89,10 +115,12 @@ export default function OnlineLookup({
               <div className="olt">
                 <b>{r.title}</b>
                 <small>{[r.sub, r.year, r.pages ? r.pages + ' ص' : ''].filter(Boolean).join(' · ')}</small>
-                <small className="muted">{r.src}</small>
+                <small className="muted">
+                  {[r.src, r.hasPersian ? 'فارسی' : ''].filter(Boolean).join(' · ')}
+                </small>
               </div>
               <button type="button" onClick={() => void pick(r)} disabled={!!busy}>
-                {busy === r.id ? '…' : '✅ استفاده'}
+                {busy === r.id ? '…' : 'انتخاب'}
               </button>
             </div>
           ))}

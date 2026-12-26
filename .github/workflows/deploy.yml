@@ -65,13 +65,20 @@ jobs:
         working-directory: ${{ steps.app.outputs.dir }}
         run: npm run typecheck
 
+      - name: Run unit tests
+        working-directory: ${{ steps.app.outputs.dir }}
+        run: npm test
+
       - name: Build & verify static assets
         working-directory: ${{ steps.app.outputs.dir }}
         run: |
           npm run build
           test -f dist/index.html
           test -f dist/room.jpg
+          test -f dist/sw.js
+          test -f dist/manifest.webmanifest
           test -d dist/scenes
+          test -d dist/art
           touch dist/.nojekyll
           ls -la dist
 

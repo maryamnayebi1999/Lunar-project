@@ -3,6 +3,7 @@ import { fa } from './jalali'
 import { confetti } from './ui'
 import { blip } from './sound'
 import { discoverWebDirect } from './webDiscover'
+import { PERSIAN_BOOK_CATEGORIES } from './persianMedia'
 
 export type DiscoverKind = 'book' | 'movie' | 'series' | 'anime' | 'any'
 export type DiscoverItem = {
@@ -10,6 +11,7 @@ export type DiscoverItem = {
   originalTitle: string
   kind: 'book' | 'movie' | 'series' | 'anime'
   author: string
+  translator?: string
   year: string
   genre: string
   rating: string
@@ -20,6 +22,7 @@ export type DiscoverItem = {
   poster?: string
   url?: string
   source?: string
+  hasPersian?: boolean
 }
 type Source = { url: string; title: string }
 
@@ -36,94 +39,144 @@ export default function AiDiscover({
   modeScope,
   favorites,
   genres,
+  categories,
   onAdd,
   compact,
 }: {
   modeScope: 'book' | 'cinema'
   favorites: string[]
   genres: string[]
+  categories?: string[]
   onAdd: (it: DiscoverItem) => void
   compact?: boolean
 }) {
-  const [engine, setEngine] = useState<'web' | 'ai'>('web')
+  const [engine, setEngine] = useState<'fa' | 'web' | 'ai'>(modeScope === 'book' ? 'fa' : 'web')
   const [kind, setKind] = useState<DiscoverKind>(modeScope === 'book' ? 'book' : 'any')
+  const [category, setCategory] = useState<string>(modeScope === 'book' ? 'رمان' : '')
+  const [persianOnly, setPersianOnly] = useState<boolean>(modeScope === 'book')
   const [query, setQuery] = useState('')
   const [mood, setMood] = useState('')
   const [busy, setBusy] = useState<'' | 'recommend' | 'search' | 'surprise'>('')
   const [err, setErr] = useState('')
-  const [errCanWeb, setErrCanWeb] = useState(false)
+  const [errCanFallback, setErrCanFallback] = useState(false)
   const [items, setItems] = useState<DiscoverItem[]>([])
   const [rawText, setRawText] = useState('')
   const [sources, setSources] = useState<Source[]>([])
   const [added, setAdded] = useState<Record<string, boolean>>({})
   const [lastMode, setLastMode] = useState<'recommend' | 'search' | 'surprise' | ''>('')
-  const [lastEngine, setLastEngine] = useState<'web' | 'ai'>('web')
+  const [lastEngine, setLastEngine] = useState<'fa' | 'web' | 'ai'>(modeScope === 'book' ? 'fa' : 'web')
 
-  const run = async (mode: 'recommend' | 'search' | 'surprise', engineOverride?: 'web' | 'ai') => {
+  const catList = Array.from(new Set([...PERSIAN_BOOK_CATEGORIES, ...(categories || [])]))
+
+  const run = async (
+    mode: 'recommend' | 'search' | 'surprise',
+    engineOverride?: 'fa' | 'web' | 'ai',
+    categoryOverride?: string
+  ) => {
     const useEng = engineOverride || engine
+    const activeCat = categoryOverride !== undefined ? categoryOverride : category
     if (mode === 'search' && !query.trim()) {
       setErr('لطفاً نام یا موضوع موردنظرت را بنویس.')
-      setErrCanWeb(false)
+      setErrCanFallback(false)
       return
     }
     setBusy(mode)
     setErr('')
-    setErrCanWeb(false)
+    setErrCanFallback(false)
     setLastMode(mode)
     setLastEngine(useEng)
     setRawText('')
     try {
       const targetKind: DiscoverKind = modeScope === 'book' ? 'book' : kind
-      const endpoint = useEng === 'web' ? '/api/discover/web' : '/api/discover'
+      const isDirectFa = useEng === 'fa'
+      const usePersianBooks = modeScope === 'book' && (persianOnly || isDirectFa)
+
       let list: DiscoverItem[] = []
       let raw = ''
       let srcs: Source[] = []
 
-      try {
-        const r = await fetch(endpoint, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
+      if (useEng === 'ai') {
+        try {
+          const r = await fetch('/api/discover', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              kind: targetKind,
+              mode,
+              query: query.trim(),
+              mood,
+              category: activeCat,
+              persianOnly: usePersianBooks,
+              favorites: favorites.slice(0, 12),
+              genres: genres.slice(0, 8),
+            }),
+          })
+          const data = (await r.json().catch(() => ({}))) as {
+            items?: DiscoverItem[]
+            rawText?: string
+            sources?: Source[]
+            error?: string
+          }
+          if (!r.ok) {
+            setItems([])
+            setSources([])
+            setErr(data.error || 'دریافت پیشنهاد هوش مصنوعی انجام نشد.')
+            setErrCanFallback(true)
+            return
+          }
+          list = Array.isArray(data.items) ? data.items : []
+          raw = data.rawText || ''
+          srcs = Array.isArray(data.sources) ? data.sources : []
+        } catch {
+          setErr('ارتباط با سرور هوش مصنوعی برقرار نشد. از منبع فارسی یا اینترنت زنده استفاده کن.')
+          setErrCanFallback(true)
+          return
+        }
+      } else {
+        // First try server proxy (so CORS/timeouts are cleaner), gracefully falling back to direct client web fetch (for GitHub Pages!)
+        let handled = false
+        try {
+          const r = await fetch('/api/discover/web', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              kind: targetKind,
+              mode,
+              query: query.trim(),
+              mood,
+              category: activeCat,
+              persianOnly: usePersianBooks,
+              sourcePref: isDirectFa ? 'fa' : 'all',
+            }),
+          })
+          if (r.ok) {
+            const data = (await r.json().catch(() => ({}))) as {
+              items?: DiscoverItem[]
+              rawText?: string
+              sources?: Source[]
+            }
+            if (Array.isArray(data.items) && data.items.length > 0) {
+              list = data.items
+              raw = data.rawText || ''
+              srcs = Array.isArray(data.sources) ? data.sources : []
+              handled = true
+            }
+          }
+        } catch {
+          // Will run direct client-side fetch below (supports GitHub Pages & offline-first fallback)
+        }
+        if (!handled) {
+          const direct = await discoverWebDirect({
             kind: targetKind,
             mode,
             query: query.trim(),
             mood,
-            favorites: favorites.slice(0, 12),
-            genres: genres.slice(0, 8),
-          }),
-        })
-        const data = (await r.json().catch(() => ({}))) as {
-          items?: DiscoverItem[]
-          rawText?: string
-          sources?: Source[]
-          error?: string
-        }
-        if (!r.ok) {
-          if (useEng === 'web') {
-            const direct = await discoverWebDirect({ kind: targetKind, mode, query: query.trim(), mood })
-            list = direct.items
-            srcs = direct.sources
-          } else {
-            setItems([])
-            setSources([])
-            setErr(data.error || 'دریافت پیشنهاد انجام نشد.')
-            setErrCanWeb(true)
-            return
-          }
-        } else {
-          list = Array.isArray(data.items) ? data.items : []
-          raw = data.rawText || ''
-          srcs = Array.isArray(data.sources) ? data.sources : []
-        }
-      } catch {
-        if (useEng === 'web') {
-          const direct = await discoverWebDirect({ kind: targetKind, mode, query: query.trim(), mood })
+            category: activeCat,
+            persianOnly: usePersianBooks,
+            sourcePref: isDirectFa ? 'fa' : 'all',
+          })
           list = direct.items
           srcs = direct.sources
-        } else {
-          setErr('ارتباط با سرور برقرار نشد. اینترنت یا اتصال را بررسی کن.')
-          setErrCanWeb(true)
-          return
         }
       }
 
@@ -136,11 +189,11 @@ export default function AiDiscover({
       } else if (list.length) {
         blip(620)
       } else if (!raw) {
-        setErr('نتیجه‌ای پیدا نشد؛ عبارت یا حال‌وهوای دیگری را امتحان کن.')
+        setErr('نتیجه‌ای پیدا نشد؛ دسته‌بندی یا عبارت دیگری را امتحان کن.')
       }
     } catch {
       setErr('اتصال به سرویس‌های اینترنتی برقرار نشد. دوباره تلاش کن.')
-      setErrCanWeb(useEng === 'ai')
+      setErrCanFallback(useEng === 'ai')
     } finally {
       setBusy('')
     }
@@ -157,42 +210,94 @@ export default function AiDiscover({
 
   const kindTabs: [DiscoverKind, string][] =
     modeScope === 'book'
-      ? [['book', '📚 کتاب']]
+      ? [['book', 'کتاب']]
       : [
-          ['any', '✨ همه'],
-          ['movie', '🎬 فیلم'],
-          ['series', '📺 سریال'],
-          ['anime', '🌸 انیمیشن / انیمه'],
+          ['any', 'همه'],
+          ['movie', 'فیلم'],
+          ['series', 'سریال'],
+          ['anime', 'انیمیشن / انیمه'],
         ]
 
   return (
     <div className={'aid-box' + (compact ? ' compact' : '')}>
       <div className="aid-head">
         <div>
-          <h3>{modeScope === 'book' ? '✨ کشف و پیشنهاد شانسی کتاب' : '✨ پیشنهاد هوشمند و شانسی'}</h3>
+          <h3>{modeScope === 'book' ? 'پیشنهاد و جست‌وجوی کتاب (ترجمهٔ فارسی)' : 'پیشنهاد و جست‌وجوی هوشمند فیلم و سریال'}</h3>
           <small className="muted">
-            {engine === 'web'
-              ? 'جست‌وجوی زنده در IMDb / Cinemeta، AniList، TVMaze و Open Library با پوستر واقعی'
-              : 'متصل به هوش مصنوعی و جست‌وجوی گوگل بر اساس سلیقهٔ شخصی تو'}
+            {engine === 'fa'
+              ? 'ویکی‌پدیای فارسی، نسخهٔ فارسی Google Books و آثار معتبر ترجمه‌شده در ایران'
+              : engine === 'web'
+                ? 'جست‌وجوی زنده در ویکی‌پدیای فارسی، IMDb / Cinemeta، AniList، TVMaze و Open Library'
+                : 'متصل به هوش مصنوعی و جست‌وجوی گوگل برای پیشنهاد دقیق کتاب‌های ترجمه‌شده و فیلم‌ها'}
           </small>
         </div>
         <div className="aid-engine" role="group" aria-label="منبع جست‌وجو">
           <button
             type="button"
-            className={engine === 'web' ? 'on' : ''}
-            onClick={() => { setEngine('web'); setErr(''); blip(560) }}
+            className={engine === 'fa' ? 'on' : ''}
+            onClick={() => {
+              setEngine('fa')
+              setErr('')
+              blip(590)
+            }}
           >
-            🌐 اینترنت زنده
+            منبع فارسی
+          </button>
+          <button
+            type="button"
+            className={engine === 'web' ? 'on' : ''}
+            onClick={() => {
+              setEngine('web')
+              setErr('')
+              blip(560)
+            }}
+          >
+            اینترنت زنده
           </button>
           <button
             type="button"
             className={engine === 'ai' ? 'on' : ''}
-            onClick={() => { setEngine('ai'); setErr(''); blip(640) }}
+            onClick={() => {
+              setEngine('ai')
+              setErr('')
+              blip(640)
+            }}
           >
-            ✨ هوش مصنوعی
+            هوش مصنوعی
           </button>
         </div>
       </div>
+
+      {modeScope === 'book' && (
+        <div className="aid-cat-block">
+          <div className="aid-cat-head">
+            <small>دسته‌بندی کتاب برای پیشنهاد ترجمهٔ فارسی</small>
+            <label className="aid-fa-check">
+              <input
+                type="checkbox"
+                checked={persianOnly}
+                onChange={(e) => setPersianOnly(e.target.checked)}
+              />
+              <span>فقط آثار دارای ترجمهٔ فارسی / فارسی</span>
+            </label>
+          </div>
+          <div className="aid-cats" role="group" aria-label="انتخاب دسته‌بندی کتاب">
+            {catList.map((catName) => (
+              <button
+                key={catName}
+                type="button"
+                className={category === catName ? 'on' : ''}
+                onClick={() => {
+                  setCategory(catName)
+                  blip(500)
+                }}
+              >
+                {catName}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
 
       {modeScope === 'cinema' && (
         <div className="aid-kinds">
@@ -229,8 +334,8 @@ export default function AiDiscover({
           onChange={(e) => setQuery(e.target.value)}
           placeholder={
             modeScope === 'book'
-              ? 'نام کتاب، نویسنده یا موضوع (فارسی یا انگلیسی)…'
-              : 'نام فیلم، سریال یا انیمه (فارسی یا انگلیسی، مثلاً Interstellar یا شازده کوچولو)…'
+              ? 'نام کتاب، نویسنده یا موضوع (فارسی یا انگلیسی، مثلاً کتابخانه نیمه‌شب یا سمفونی مردگان)…'
+              : 'نام فیلم، سریال یا انیمه (فارسی یا انگلیسی، مثلاً میان‌ستاره‌ای، جدایی نادر یا Interstellar)…'
           }
           enterKeyHint="search"
         />
@@ -239,19 +344,27 @@ export default function AiDiscover({
       <div className="aid-actions">
         <button
           type="button"
-          className="aid-btn luck"
-          disabled={!!busy}
-          onClick={() => void run('surprise', 'web')}
-        >
-          {busy === 'surprise' ? '🎲 در حال چرخش…' : '🎲 پیشنهاد شانسی اینترنتی!'}
-        </button>
-        <button
-          type="button"
           className="aid-btn pri"
           disabled={!!busy}
           onClick={() => void run('recommend')}
         >
-          {busy === 'recommend' ? '⏳ در حال انتخاب…' : engine === 'ai' ? '✨ پیشنهاد برای سلیقهٔ من' : '🌟 برترین‌های اینترنت'}
+          {busy === 'recommend'
+            ? 'در حال انتخاب…'
+            : modeScope === 'book'
+              ? `پیشنهاد کتاب «${category || 'رمان'}»`
+              : engine === 'ai'
+                ? 'پیشنهاد برای سلیقهٔ من'
+                : engine === 'fa'
+                  ? 'برگزیده‌های فارسی'
+                  : 'برترین‌های اینترنت'}
+        </button>
+        <button
+          type="button"
+          className="aid-btn luck"
+          disabled={!!busy}
+          onClick={() => void run('surprise', engine === 'ai' ? 'ai' : engine)}
+        >
+          {busy === 'surprise' ? 'در حال چرخش…' : 'پیشنهاد شانسی'}
         </button>
         <button
           type="button"
@@ -259,7 +372,7 @@ export default function AiDiscover({
           disabled={!!busy || !query.trim()}
           onClick={() => void run('search')}
         >
-          {busy === 'search' ? '⏳ در حال جست‌وجو…' : '🔎 جست‌وجوی وب'}
+          {busy === 'search' ? 'در حال جست‌وجو…' : 'جست‌وجوی نام'}
         </button>
       </div>
 
@@ -268,25 +381,27 @@ export default function AiDiscover({
           <i className="aid-orb" />
           <span>
             {busy === 'surprise'
-              ? 'در حال چرخاندن گردونهٔ اینترنت و پیدا کردن یک اثر باامتیاز بالا…'
-              : 'در حال جست‌وجوی زنده در پایگاه‌های جهانی و دریافت پوسترها…'}
+              ? 'در حال انتخاب یک پیشنهاد جذاب و خواندنی…'
+              : modeScope === 'book'
+                ? `در حال یافتن کتاب‌های ترجمه‌شده به فارسی در دستهٔ «${category || 'رمان'}»…`
+                : 'در حال جست‌وجو در منابع فارسی و پایگاه‌های جهانی…'}
           </span>
         </div>
       )}
 
       {err && (
         <div className="aid-err">
-          <span>⚠️ {err}</span>
-          {errCanWeb && (
+          <span>{err}</span>
+          {errCanFallback && (
             <button
               type="button"
               className="aid-err-btn"
               onClick={() => {
-                setEngine('web')
-                void run(lastMode || 'surprise', 'web')
+                setEngine('fa')
+                void run(lastMode || 'recommend', 'fa')
               }}
             >
-              🌐 همین‌الان با اینترنت زنده امتحان کن
+              جست‌وجو با منبع فارسی بدون نیاز به کلید
             </button>
           )}
         </div>
@@ -300,29 +415,22 @@ export default function AiDiscover({
             const isAdded = !!added[key]
             return (
               <article
-                className={'aid-card with-poster' + (lastMode === 'surprise' ? ' gold' : '')}
+                className={'aid-card' + (it.poster ? ' with-poster' : '') + (lastMode === 'surprise' ? ' gold' : '')}
                 key={key + '-' + idx}
-                style={{ animationDelay: idx * 70 + 'ms' }}
+                style={{ animationDelay: idx * 60 + 'ms' }}
               >
                 {it.poster && (
                   <div className="aid-poster">
                     <img src={it.poster} alt={it.title} loading="lazy" referrerPolicy="no-referrer" />
                     <div className="aid-poster-fade" />
-                    <span className="aid-kind-float">
-                      {meta.icon} {meta.label}
-                    </span>
-                    {it.rating && <span className="aid-rate-float">⭐ {it.rating}</span>}
                   </div>
                 )}
                 <div className="aid-card-body">
-                  {!it.poster && (
-                    <div className="aid-top">
-                      <span className="aid-kind">
-                        {meta.icon} {meta.label}
-                      </span>
-                      {it.rating && <span className="aid-rate">⭐ {it.rating}</span>}
-                    </div>
-                  )}
+                  <div className="aid-top-line">
+                    <span>{meta.label}</span>
+                    {it.hasPersian && <span>· ترجمه/نسخهٔ فارسی</span>}
+                    {it.rating && <span>· امتیاز {it.rating}</span>}
+                  </div>
                   <h4 className="aid-title">{it.title}</h4>
                   {it.originalTitle && it.originalTitle !== it.title && (
                     <small className="aid-orig" dir="ltr">
@@ -330,17 +438,20 @@ export default function AiDiscover({
                     </small>
                   )}
                   <div className="aid-meta">
-                    {it.author && <span>✍️ {it.author}</span>}
-                    {it.year && <span>{fa(it.year)}</span>}
-                    {it.genre && <span>{it.genre}</span>}
-                    {it.kind === 'book' && it.pages > 0 && <span>{fa(it.pages)} صفحه</span>}
-                    {(it.kind === 'series' || it.kind === 'anime') && it.total > 0 && (
-                      <span>{fa(it.total)} قسمت</span>
-                    )}
-                    {it.source && <span className="aid-src-tag">{it.source}</span>}
+                    {[
+                      it.author,
+                      it.year ? fa(it.year) : '',
+                      it.genre,
+                      it.kind === 'book' && it.pages > 0 ? `${fa(it.pages)} صفحه` : '',
+                      (it.kind === 'series' || it.kind === 'anime') && it.total > 0 ? `${fa(it.total)} قسمت` : '',
+                      it.source,
+                    ]
+                      .filter(Boolean)
+                      .join(' · ')}
                   </div>
+                  {it.translator && <small className="aid-trans">ترجمه / ناشر: {it.translator}</small>}
                   {it.blurb && <p className="aid-blurb">{it.blurb}</p>}
-                  {it.why && <p className="aid-why">💡 {it.why}</p>}
+                  {it.why && <p className="aid-why">{it.why}</p>}
                   <div className="aid-card-foot">
                     <button
                       type="button"
@@ -349,13 +460,19 @@ export default function AiDiscover({
                       onClick={() => pick(it)}
                     >
                       {isAdded
-                        ? '✓ اضافه شد'
+                        ? 'اضافه شد'
                         : modeScope === 'book'
-                          ? '＋ افزودن به کتابخانه'
-                          : '＋ افزودن به LUNARFLIX'}
+                          ? 'افزودن به کتابخانه'
+                          : 'افزودن به LUNARFLIX'}
                     </button>
                     {it.url && (
-                      <a className="aid-ext" href={it.url} target="_blank" rel="noopener noreferrer" aria-label="مشاهده منبع">
+                      <a
+                        className="aid-ext"
+                        href={it.url}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        aria-label="مشاهده منبع"
+                      >
                         ↗
                       </a>
                     )}
@@ -372,7 +489,11 @@ export default function AiDiscover({
       {sources.length > 0 && (
         <div className="aid-sources">
           <small>
-            {lastEngine === 'web' ? '🌐 منابع زندهٔ اینترنت:' : '🌐 منابع جست‌وجوی گوگل:'}
+            {lastEngine === 'fa'
+              ? 'منابع فارسی:'
+              : lastEngine === 'web'
+                ? 'منابع زندهٔ اینترنت:'
+                : 'منابع جست‌وجوی گوگل:'}
           </small>
           <div>
             {sources.map((src) => (

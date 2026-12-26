@@ -48,8 +48,8 @@ const ZONES:ZoneDef[]=[
   {label:'خواب',x:12,y:46,w:52,h:38,sub:'sleep'},{label:'چرخه',x:70,y:8,w:28,h:50,sub:'cycle'},{label:'یادداشت',x:68,y:58,w:27,h:24,sub:'notes'},{label:'خلق و انرژی',x:32,y:43,w:26,h:16,sub:'mood'}]},
  {id:'beauty',label:'استودیو زیبایی',x:36,y:38,w:28,h:32,zx:50,zy:52,def:'products',spots:[
   {label:'محصولات',x:30,y:44,w:11,h:13,sub:'products'},{label:'AI پوست',x:2,y:65,w:23,h:33,sub:'ai'},{label:'روتین شب',x:52,y:48,w:46,h:50,sub:'pm'},{label:'آکادمی تزریق',x:41,y:51,w:20,h:10,sub:'academy'}]},
- {id:'library',label:'کتابخانه ماه',x:68,y:14,w:30,h:48,zx:82,zy:38,def:'reading',spots:[
-  {label:'در حال خواندن',x:55,y:73,w:24,h:15,sub:'reading'},{label:'برای خواندن',x:72,y:26,w:15,h:34,sub:'toread'},{label:'افزودن',x:45,y:12,w:24,h:18,sub:'add'},{label:'اهداف',x:45,y:32,w:23,h:20,sub:'goals'}]},
+ {id:'library',label:'کتابخانه ماه',x:68,y:14,w:30,h:48,zx:82,zy:38,def:'shelf',spots:[
+  {label:'قفسهٔ فانتزی',x:55,y:73,w:24,h:15,sub:'shelf'},{label:'برای خواندن',x:72,y:26,w:15,h:34,sub:'toread'},{label:'افزودن',x:45,y:12,w:24,h:18,sub:'add'},{label:'اهداف',x:45,y:32,w:23,h:20,sub:'goals'}]},
  {id:'workspace',label:'فضای کار',x:72,y:53,w:26,h:24,zx:84,zy:64,def:'tasks',spots:[
   {label:'کارها',x:35,y:50,w:33,h:25,sub:'tasks'},{label:'تایمر',x:62,y:52,w:8,h:15,sub:'timer'},{label:'گزارش',x:6,y:65,w:27,h:17,sub:'report'},{label:'اتاق تمرکز',x:74,y:48,w:21,h:23,sub:'world'}]},
  {id:'study',label:'میز مطالعه',x:0,y:60,w:24,h:34,zx:12,zy:76,def:'calendar',spots:[
@@ -218,7 +218,7 @@ export default function App(){
     window.addEventListener('pointermove',mv);window.addEventListener('pointerup',up);window.addEventListener('pointercancel',up)}
   const ZS:Record<string,[string,string,string][]>={
     study:[['calendar','📅','تقویم'],['tasks','📝','برنامهٔ روز'],['journal','📖','ژورنال'],['stickers','✨','استیکر'],['notes','🗒️','یادداشت روز']],
-    library:[['reading','📖','در حال خواندن'],['pomo','⏱','پومودورو مطالعه'],['toread','📚','برای خواندن'],['done','✅','تمام‌شده'],['fav','💜','علاقه‌مندی'],['add','➕','افزودن'],['notes','🗒️','یادداشت‌ها'],['goals','🎯','اهداف و ردیاب']],
+    library:[['shelf','🏛','قفسهٔ فانتزی'],['reading','📖','در حال خواندن'],['discover','✨','پیشنهاد فارسی'],['pomo','⏱','پومودورو مطالعه'],['toread','📚','برای خواندن'],['done','✅','تمام‌شده'],['fav','💜','علاقه‌مندی'],['add','➕','افزودن'],['notes','🗒️','یادداشت‌ها'],['goals','🎯','اهداف و ردیاب']],
     beauty:[['products','🧴','محصولات'],['ai','✨','AI پوست'],['am','☀️','روتین صبح'],['pm','🌙','روتین شب'],['skin','🫧','پوست من'],['hair','💇‍♀️','مراقبت مو'],['academy','💉','آکادمی زیبایی'],['add','📦','افزودن'],['fav','💜','علاقه‌مندی‌ها'],['inspo','🖼️','الهام'],['wish','💎','لیست خرید'],['reorder','🔄','تمدید خرید'],['expiry','🧪','انقضا'],['timer','🕯️','تایمر ماسک']],
     rest:[['sleep','😴','خواب'],['mood','💜','خلق و انرژی'],['notes','🗒️','یادداشت'],['cycle','🌸','چرخه'],['wardrobe','👗','کمد لباس']],
     workspace:[['tasks','✅','کارها و درس‌ها'],['timer','🍅','تایمر تمرکز'],['report','📊','گزارش'],['world','🌍','اتاق تمرکز و دنیا']]}

@@ -8,6 +8,8 @@ import { Ring, Stat, Stats, Empty, confetti, QuickChips, Stepper, fileToDataURL 
 import { BookCover, OrnateBook } from '../art'
 import BookSheet, { PRESET_CATS } from './BookSheet'
 import ReadPomo, { fmtMin } from './ReadPomo'
+import FantasyBookshelf from './FantasyBookshelf'
+import { CURATED_PERSIAN_BOOKS } from '../persianMedia'
 
 const ST = { toread: 'برای خواندن', reading: 'در حال خواندن', done: 'تمام‌شده' }
 
@@ -21,11 +23,12 @@ export default function Library({
   opn?: (x: string) => void
 }) {
   const { s, set } = useS()
-  const [tab, setTab] = useState(sub)
-  useEffect(() => setTab(sub), [sub])
+  const [tab, setTab] = useState(sub || 'shelf')
+  useEffect(() => setTab(sub || 'shelf'), [sub])
   const [q, setQ] = useState('')
   const [cf, setCf] = useState('')
   const [openB, setOpenB] = useState<string | null>(null)
+  const [skipBookIntro, setSkipBookIntro] = useState(false)
   const [stage, setStage] = useState(0)
   const [t, setT] = useState('')
   const [a, setA] = useState('')
@@ -93,7 +96,12 @@ export default function Library({
           status: 'toread',
           progress: 0,
           fav: false,
-          notes: [it.blurb, it.why ? 'چرا پیشنهاد شد: ' + it.why : '', it.rating ? 'امتیاز: ' + it.rating : '']
+          notes: [
+            it.translator ? 'مترجم / ناشر: ' + it.translator : '',
+            it.blurb,
+            it.why ? 'چرا پیشنهاد شد: ' + it.why : '',
+            it.rating ? 'امتیاز: ' + it.rating : '',
+          ]
             .filter(Boolean)
             .join('\n'),
           pages: it.pages > 0 ? it.pages : undefined,
@@ -105,6 +113,31 @@ export default function Library({
     }))
   }
 
+  const seedPersianBooks = (items: typeof CURATED_PERSIAN_BOOKS) => {
+    set((x) => ({
+      ...x,
+      books: [
+        ...x.books,
+        ...items.map((it, idx) => ({
+          id: uid(),
+          title: it.title,
+          author: it.author,
+          category: it.category,
+          status: (idx === 0 ? 'reading' : idx === 1 ? 'done' : 'toread') as Book['status'],
+          progress: idx === 0 ? 42 : idx === 1 ? 100 : 0,
+          fav: idx < 2,
+          notes: [`مترجم / ناشر: ${it.translator} — ${it.publisher}`, it.blurb, `چرا پیشنهاد شد: ${it.why}`].join('\n'),
+          pages: it.pages,
+          page: idx === 0 ? Math.round(it.pages * 0.42) : idx === 1 ? it.pages : 0,
+          readMin: idx === 0 ? 65 : idx === 1 ? 240 : 0,
+          startDate: idx <= 1 ? today : undefined,
+          endDate: idx === 1 ? today : undefined,
+        })),
+      ],
+    }))
+    confetti()
+  }
+
   const list = s.books.filter(
     (b) =>
       (tab === 'fav' ? b.fav : tab === 'notes' ? true : b.status === tab) &&
@@ -113,15 +146,23 @@ export default function Library({
   )
   const cur = s.books.find((b) => b.id === openB)
   useEffect(() => {
+    if (!openB) {
+      setStage(0)
+      setSkipBookIntro(false)
+      return
+    }
+    if (skipBookIntro) {
+      setStage(2)
+      return
+    }
     setStage(0)
-    if (!openB) return
     const a1 = setTimeout(() => setStage(1), 800),
       b1 = setTimeout(() => setStage(2), 1800)
     return () => {
       clearTimeout(a1)
       clearTimeout(b1)
     }
-  }, [openB])
+  }, [openB, skipBookIntro])
 
   const goals = s.goals.filter((g) => g.area === 'library')
   const hist = Object.entries(s.readLog)
@@ -141,7 +182,7 @@ export default function Library({
     ['تقویم من', '📅', 'calendar', () => { if (go) go('study', 'calendar') }],
     ['چرخهٔ من', '🌸', 'cycle', () => { if (opn) opn('cycle') }],
   ]
-  const showShelf = tab !== 'add' && tab !== 'goals' && tab !== 'pomo' && tab !== 'discover'
+  const showShelf = tab !== 'add' && tab !== 'goals' && tab !== 'pomo' && tab !== 'discover' && tab !== 'shelf'
 
   return (
     <div className="lib-wrap">
@@ -153,8 +194,11 @@ export default function Library({
           <h2>کتابخانهٔ ماهتابی</h2>
           <p>کتاب‌هایت را در قفسه بچین یا با هوش مصنوعی و جست‌وجوی وب، شاهکار بعدی‌ات را کشف کن.</p>
           <div className="row">
-            <button type="button" className="art-hero-btn pri" onClick={() => setTab('discover')}>
-              ✨ کشف هوشمند و شانسی
+            <button type="button" className="art-hero-btn pri" onClick={() => setTab('shelf')}>
+              🏛 نمای قفسهٔ فانتزی
+            </button>
+            <button type="button" className="art-hero-btn" onClick={() => setTab('discover')}>
+              ✨ کشف و پیشنهاد فارسی
             </button>
             <button type="button" className="art-hero-btn" onClick={() => setTab('add')}>
               ＋ افزودن کتاب
@@ -174,8 +218,9 @@ export default function Library({
         v={tab}
         on={setTab}
         items={[
+          ['shelf', '🏛 قفسهٔ فانتزی'],
+          ['discover', '✨ پیشنهاد فارسی'],
           ['reading', 'در حال خواندن'],
-          ['discover', '✨ کشف AI'],
           ['pomo', '⏱ پومودورو'],
           ['toread', 'برای خواندن'],
           ['done', 'تمام‌شده'],
@@ -186,8 +231,27 @@ export default function Library({
         ]}
       />
 
+      {tab === 'shelf' && (
+        <FantasyBookshelf
+          books={s.books}
+          onSelectBook={(id) => {
+            setSkipBookIntro(true)
+            setOpenB(id)
+          }}
+          onOpenAdd={() => setTab('add')}
+          onOpenDiscover={() => setTab('discover')}
+          onSeedPersian={seedPersianBooks}
+        />
+      )}
+
       {tab === 'discover' && (
-        <AiDiscover modeScope="book" favorites={favBooks} genres={favGenres} onAdd={addFromAi} />
+        <AiDiscover
+          modeScope="book"
+          favorites={favBooks}
+          genres={favGenres}
+          categories={cats}
+          onAdd={addFromAi}
+        />
       )}
 
       {tab === 'pomo' && (

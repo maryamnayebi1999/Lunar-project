@@ -49,6 +49,7 @@ export default function FocusRoom() {
   const [studyLabel, setStudyLabel] = useState('')
   const [doneBanner, setDoneBanner] = useState('')
   const [muted, setMuted] = useState(false)
+  const [audioState, setAudioState] = useState<AudioContextState | 'unavailable'>('suspended')
   const [clock, setClock] = useState(fmtClock)
   const [par, setPar] = useState({ x: 0, y: 0 })
   const [vols, setVols] = useState<Record<AmbTrackId, number>>({
@@ -70,26 +71,31 @@ export default function FocusRoom() {
   timeRef.current = timeMode
 
   useEffect(() => {
-    const eng = new FocusAudioEngine()
+    const eng = new FocusAudioEngine((st) => setAudioState(st))
     engineRef.current = eng
-    eng.resume()
-    // Default ambient preset for instant cozy sound
-    eng.setVolume('rain', 0.45)
-    eng.setVolume('cafe', 0.35)
-    eng.setVolume('lofi', 0.3)
+    // Prime cozy default preset without blocking or creating an AudioContext outside a gesture
+    eng.primeVolume('rain', 0.45)
+    eng.primeVolume('cafe', 0.35)
+    eng.primeVolume('lofi', 0.3)
     setVols((v) => ({ ...v, rain: 0.45, cafe: 0.35, lofi: 0.3 }))
 
     const cl = window.setInterval(() => setClock(fmtClock()), 15000)
     const onUserGesture = () => {
-      eng.resume()
-      eng.setVolume('rain', 0.45)
+      if (eng.getState() === 'suspended') {
+        eng.unlock()
+      }
     }
-    window.addEventListener('pointerdown', onUserGesture, { capture: true })
-    window.addEventListener('keydown', onUserGesture, { capture: true })
+    const opts: AddEventListenerOptions = { capture: true, passive: true }
+    window.addEventListener('pointerdown', onUserGesture, opts)
+    window.addEventListener('touchend', onUserGesture, opts)
+    window.addEventListener('click', onUserGesture, opts)
+    window.addEventListener('keydown', onUserGesture, opts)
     return () => {
       window.clearInterval(cl)
-      window.removeEventListener('pointerdown', onUserGesture, { capture: true })
-      window.removeEventListener('keydown', onUserGesture, { capture: true })
+      window.removeEventListener('pointerdown', onUserGesture, opts)
+      window.removeEventListener('touchend', onUserGesture, opts)
+      window.removeEventListener('click', onUserGesture, opts)
+      window.removeEventListener('keydown', onUserGesture, opts)
       eng.dispose()
       engineRef.current = null
     }
@@ -436,13 +442,42 @@ export default function FocusRoom() {
 
   const applyVol = (id: AmbTrackId, val: number) => {
     setVols((v) => ({ ...v, [id]: val }))
-    engineRef.current?.setVolume(id, val)
+    const eng = engineRef.current
+    if (!eng) return
+    if (val > 0.02 && !muted) {
+      eng.unlock()
+    }
+    eng.setVolume(id, val)
   }
 
   const toggleTrack = (id: AmbTrackId) => {
     const next = vols[id] > 0.02 ? 0 : 0.55
+    if (next > 0 && muted) {
+      setMuted(false)
+      engineRef.current?.setMuted(false)
+    }
     applyVol(id, next)
     blip(next > 0 ? 660 : 420)
+  }
+
+  const playSoundsNow = () => {
+    const eng = engineRef.current
+    setMuted(false)
+    if (eng) {
+      eng.unlock()
+      eng.setMuted(false)
+    }
+    const anyActive = Object.values(vols).some((v) => v > 0.02)
+    if (!anyActive) {
+      applyVol('rain', 0.45)
+      applyVol('cafe', 0.35)
+      applyVol('lofi', 0.3)
+    } else if (eng) {
+      ;(Object.entries(vols) as [AmbTrackId, number][]).forEach(([id, v]) => {
+        if (v > 0.02) eng.setVolume(id, v)
+      })
+    }
+    eng?.chime()
   }
 
   const pickWeather = (w: Weather) => {
@@ -561,19 +596,11 @@ export default function FocusRoom() {
           )}
           <button
             type="button"
-            className="fr-chip on"
-            onClick={() => {
-              engineRef.current?.resume()
-              setMuted(false)
-              engineRef.current?.setMuted(false)
-              applyVol('rain', 0.45)
-              applyVol('cafe', 0.35)
-              applyVol('lofi', 0.3)
-              engineRef.current?.chime()
-            }}
+            className={'fr-chip' + (audioState === 'suspended' && !muted && activeSounds > 0 ? ' on fr-pulse' : ' on')}
+            onClick={playSoundsNow}
             title="پخش فوری صدای باران و کافه"
           >
-            🔊 پخش صداها
+            {audioState === 'running' && !muted && activeSounds > 0 ? '🔊 صدا فعال است' : '🔊 پخش صداها'}
           </button>
           <button
             type="button"
@@ -606,6 +633,18 @@ export default function FocusRoom() {
           </button>
         </div>
       </div>
+
+      {audioState === 'suspended' && !muted && activeSounds > 0 && (
+        <button type="button" className="fr-audio-hint" onClick={playSoundsNow}>
+          <span>🔇 مرورگر پخش خودکار صدا را متوقف کرده است.</span>
+          <b>برای فعال‌شدن صدای باران و محیط این‌جا بزن</b>
+        </button>
+      )}
+      {audioState === 'unavailable' && (
+        <div className="fr-audio-hint warn" role="status">
+          پخش صدای زنده در این مرورگر در دسترس نیست.
+        </div>
+      )}
 
       {/* Main Living Anime Study Scene */}
       <div
@@ -915,6 +954,12 @@ export default function FocusRoom() {
                 خاموش‌کردن همه
               </button>
             </div>
+            {audioState === 'suspended' && !muted && activeSounds > 0 && (
+              <button type="button" className="fr-audio-hint compact" onClick={playSoundsNow}>
+                <span>برای شنیدن صداها یک‌بار لمس کن</span>
+                <b>فعال‌سازی صدا</b>
+              </button>
+            )}
             <div className="fr-tracks">
               {AMB_TRACKS.map((t) => {
                 const on = vols[t.id] > 0.02

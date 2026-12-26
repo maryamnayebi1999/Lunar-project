@@ -3,6 +3,15 @@ import path from 'node:path'
 import fs from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { GoogleGenAI } from '@google/genai'
+import {
+  CATEGORY_GBOOKS_QUERY,
+  CATEGORY_WIKI_QUERY,
+  dedupeMediaResults,
+  pickCuratedPersianBooks,
+  searchGoogleBooksPersian,
+  searchPersianWikipediaBooks,
+  searchPersianWikipediaMovies,
+} from './src/persianMedia.ts'
 
 const __filename = fileURLToPath(import.meta.url)
 const __dirname = path.dirname(__filename)
@@ -314,6 +323,8 @@ app.post('/api/discover', async (req, res) => {
   const mode = ['recommend', 'surprise', 'search'].includes(modeRaw) ? modeRaw : 'recommend'
   const query = sanitizeText(req.body?.query, 240)
   const mood = sanitizeText(req.body?.mood, 120)
+  const category = sanitizeText(req.body?.category, 60)
+  const persianOnly = req.body?.persianOnly !== false
   const favorites = Array.isArray(req.body?.favorites)
     ? req.body.favorites.filter((x: unknown): x is string => typeof x === 'string').map((x: string) => x.trim().slice(0, 80)).filter(Boolean).slice(0, 12)
     : []
@@ -332,24 +343,33 @@ app.post('/api/discover', async (req, res) => {
             ? 'انیمیشن یا انیمه'
             : 'فیلم، سریال، انیمیشن و کتاب'
 
+  const persianBookRule =
+    kind === 'book' && persianOnly
+      ? `\nشرط مهم: فقط کتاب‌هایی را پیشنهاد بده که ترجمهٔ فارسی معتبر و منتشرشده در ایران دارند (یا به زبان فارسی نوشته شده‌اند). برای هر کتاب حتماً نام فارسی رایج در بازار کتاب ایران، نام مترجم و ناشر شناخته‌شده را بر اساس جست‌وجوی گوگل بیاور.`
+      : ''
+
+  const catRule = category ? ` در دسته‌بندی «${category}»` : ''
+
   const taskPrompt =
     mode === 'search'
-      ? `با جست‌وجوی وب دربارهٔ «${query}» (${kindLabel}) تا ۵ نتیجهٔ واقعی و دقیق با امتیاز بالا برگردان.`
+      ? `با جست‌وجوی وب فارسی و انگلیسی دربارهٔ «${query}» (${kindLabel}${catRule}) تا ۵ نتیجهٔ واقعی و دقیق با امتیاز بالا برگردان.${persianBookRule}`
       : mode === 'surprise'
-        ? `یک شاهکار شانسی و غیرکلیشه‌ای از نوع «${kindLabel}» با امتیاز بسیار بالا (IMDb / Goodreads / MyAnimeList معتبر) انتخاب کن که برای علاقه‌مند به ژانرهای (${genres.join('، ') || 'همه'}) و آثار (${favorites.join('، ') || 'آثار ماندگار و تحسین‌شده'}) جذاب و غافلگیرکننده باشد. از عدد تصادفی ${Math.floor(Math.random() * 99999)} برای تنوع استفاده کن و فقط ۱ تا ۳ اثر فوق‌العاده برگردان.`
-        : `بر اساس علاقه‌مندی‌ها (${favorites.join('، ') || 'آثار باکیفیت و محبوب جهانی'})، ژانرها (${genres.join('، ') || 'تنوع جذاب'})، حال‌وهوا (${mood || 'همه'}) و خواستهٔ کاربر (${query || 'پیشنهاد ویژه'})، ۵ اثر بسیار باکیفیت و پرطرفدار با امتیاز بالا از نوع «${kindLabel}» پیشنهاد بده.`
+        ? `یک شاهکار شانسی و غیرکلیشه‌ای از نوع «${kindLabel}»${catRule} با امتیاز بسیار بالا (IMDb / Goodreads / MyAnimeList معتبر) انتخاب کن که برای علاقه‌مند به ژانرهای (${genres.join('، ') || 'همه'}) و آثار (${favorites.join('، ') || 'آثار ماندگار و تحسین‌شده'}) جذاب و غافلگیرکننده باشد. از عدد تصادفی ${Math.floor(Math.random() * 99999)} برای تنوع استفاده کن و فقط ۱ تا ۳ اثر فوق‌العاده برگردان.${persianBookRule}`
+        : `بر اساس علاقه‌مندی‌ها (${favorites.join('، ') || 'آثار باکیفیت و محبوب جهانی'})، دسته‌بندی انتخابی (${category || genres.join('، ') || 'تنوع جذاب'})، حال‌وهوا (${mood || 'همه'}) و خواستهٔ کاربر (${query || 'پیشنهاد ویژه'})، ۵ اثر بسیار باکیفیت و پرطرفدار با امتیاز بالا از نوع «${kindLabel}»${catRule} پیشنهاد بده.${persianBookRule}`
 
   const prompt = `${taskPrompt}
 حتماً فقط یک شیء JSON معتبر بدون متن اضافه برگردان با این ساختار دقیق:
 {
   "items": [
     {
-      "title": "نام فارسی یا شناخته‌شده",
+      "title": "نام فارسی یا شناخته‌شده در ایران",
       "originalTitle": "Original English/native title",
       "kind": "book | movie | series | anime",
       "author": "نویسنده یا کارگردان",
+      "translator": "نام مترجم و ناشر معتبر فارسی (اگر کتاب ترجمه‌شده است، وگرنه خالی)",
+      "hasPersian": true,
       "year": "YYYY",
-      "genre": "یکی از: درام، کمدی، عاشقانه، اکشن، فانتزی، علمی‌تخیلی، ترسناک، انیمیشن، مستند، جنایی، رمان، روانشناسی، تاریخ، علمی",
+      "genre": "${category || 'درام / رمان / روانشناسی / فانتزی / علمی‌تخیلی / تاریخی / فلسفه / جنایی / کلاسیک / شعر'}",
       "rating": "مثلاً 8.6 IMDb یا 4.3 Goodreads",
       "pages": 320,
       "total": 0,
@@ -364,7 +384,7 @@ app.post('/api/discover', async (req, res) => {
       model: 'gemini-helium',
       input: prompt,
       system_instruction:
-        'تو کیوریتور حرفه‌ای کتاب، سینما، سریال و انیمیشن هستی. حتماً با جست‌وجوی واقعی اینترنت فقط آثار واقعی با امتیازهای معتبر را معرفی کن و در قالب JSON دقیق به زبان فارسی بنویس.',
+        'تو کیوریتور حرفه‌ای کتاب‌های ترجمه‌شده به فارسی، سینما، سریال و انیمیشن هستی. حتماً با جست‌وجوی واقعی اینترنت (شامل منابع فارسی مانند ویکی‌پدیای فارسی، طاقچه، فیدیبو، گودریدز و IMDb) فقط آثار واقعی و معتبر را معرفی کن. برای کتاب‌های ترجمه‌شده فقط آثاری را پیشنهاد بده که ترجمهٔ فارسی آن‌ها واقعاً منتشر شده است و نام مترجم/ناشر واقعی را ذکر کن.',
       tools: [{ type: 'google_search' }],
       generation_config: { thinking_level: 'low' },
       store: false,
@@ -380,8 +400,10 @@ app.post('/api/discover', async (req, res) => {
         originalTitle: String(it.originalTitle || '').trim(),
         kind: ['book', 'movie', 'series', 'anime'].includes(String(it.kind)) ? String(it.kind) : kind === 'any' ? 'movie' : kind,
         author: String(it.author || '').trim(),
+        translator: String(it.translator || '').trim(),
+        hasPersian: Boolean(it.hasPersian || (kind === 'book' && persianOnly)),
         year: String(it.year || '').trim(),
-        genre: String(it.genre || 'درام').trim(),
+        genre: String(it.genre || category || 'درام').trim(),
         rating: String(it.rating || '').trim(),
         pages: Number(it.pages) > 0 ? Math.round(Number(it.pages)) : 0,
         total: Number(it.total) > 0 ? Math.round(Number(it.total)) : 0,
@@ -488,6 +510,8 @@ type WebDiscoverItem = {
   why: string
   poster?: string
   url?: string
+  translator?: string
+  hasPersian?: boolean
   source: string
 }
 
@@ -1000,20 +1024,187 @@ app.post('/api/discover/web', async (req, res) => {
   const mode = ['recommend', 'surprise', 'search'].includes(modeRaw) ? modeRaw : 'surprise'
   const rawQuery = sanitizeText(req.body?.query, 200)
   const mood = sanitizeText(req.body?.mood, 120)
+  const category = sanitizeText(req.body?.category, 60)
+  const persianOnly = Boolean(req.body?.persianOnly)
+  const sourcePrefRaw = sanitizeText(req.body?.sourcePref, 20)
+  const sourcePref = ['fa', 'global', 'all'].includes(sourcePrefRaw) ? sourcePrefRaw : 'all'
 
   try {
+    const isFaQuery = hasPersian(rawQuery)
     const query = mode === 'search' ? await resolveSearchQuery(rawQuery) : rawQuery
     let items: WebDiscoverItem[] = []
+
+    const loadPersianBooks = async (): Promise<WebDiscoverItem[]> => {
+      const isSearch = mode === 'search' && rawQuery.trim().length > 0
+      const wikiQ = isSearch ? rawQuery.trim() : CATEGORY_WIKI_QUERY[category] || `${category || 'رمان'} کتاب ترجمه فارسی`
+      const gbQ = isSearch ? rawQuery.trim() : CATEGORY_GBOOKS_QUERY[category] || category || 'رمان'
+      const merged: WebDiscoverItem[] = []
+
+      const curated = pickCuratedPersianBooks({
+        category: isSearch ? undefined : category,
+        query: isSearch ? rawQuery : undefined,
+        limit: mode === 'surprise' ? 20 : 10,
+      })
+      const chosen = mode === 'surprise' ? shuffle(curated).slice(0, 2) : isSearch ? curated : shuffle(curated).slice(0, 4)
+      if (!isSearch || curated.some((b) => (b.title + b.author + b.originalTitle).toLowerCase().includes(rawQuery.toLowerCase()))) {
+        for (const b of chosen) {
+          merged.push({
+            title: b.title,
+            originalTitle: b.originalTitle,
+            kind: 'book',
+            author: b.author,
+            translator: `${b.translator} · ${b.publisher}`,
+            hasPersian: true,
+            year: b.year,
+            genre: b.category,
+            rating: b.rating,
+            pages: b.pages,
+            total: 0,
+            blurb: b.blurb,
+            why: b.why,
+            source: 'ترجمهٔ فارسی برگزیده',
+          })
+        }
+      }
+
+      const [faWiki, faGb] = await Promise.allSettled([
+        searchPersianWikipediaBooks(wikiQ, 5),
+        searchGoogleBooksPersian(gbQ, { limit: 5, category: category || undefined }),
+      ])
+      if (faWiki.status === 'fulfilled') {
+        for (const it of faWiki.value) {
+          merged.push({
+            title: it.title,
+            originalTitle: it.originalTitle || '',
+            kind: 'book',
+            author: it.sub === 'ویکی‌پدیای فارسی' ? '' : it.sub,
+            translator: it.translator || '',
+            hasPersian: true,
+            year: it.year,
+            genre: category && !isSearch ? category : it.genre || 'رمان',
+            rating: '',
+            pages: it.pages || 0,
+            total: 0,
+            blurb: it.desc || '',
+            why: 'یافت‌شده از منبع زندهٔ ویکی‌پدیای فارسی',
+            poster: it.cover,
+            url: it.url,
+            source: 'ویکی‌پدیای فارسی',
+          })
+        }
+      }
+      if (faGb.status === 'fulfilled') {
+        for (const it of faGb.value) {
+          merged.push({
+            title: it.title,
+            originalTitle: '',
+            kind: 'book',
+            author: it.sub === 'نسخهٔ فارسی' ? '' : it.sub,
+            hasPersian: true,
+            year: it.year,
+            genre: category && !isSearch ? category : it.genre || 'رمان',
+            rating: '',
+            pages: it.pages || 0,
+            total: 0,
+            blurb: it.desc || '',
+            why: 'یافت‌شده از نسخهٔ فارسی Google Books',
+            poster: it.cover,
+            url: it.url,
+            source: 'Google Books فارسی',
+          })
+        }
+      }
+      const deduped = dedupeMediaResults(merged)
+      return mode === 'surprise' ? shuffle(deduped).slice(0, 2) : deduped.slice(0, 6)
+    }
+
+    const loadPersianMovies = async (): Promise<WebDiscoverItem[]> => {
+      const mq =
+        rawQuery.trim() ||
+        (kind === 'series' ? 'سریال ایرانی برتر' : kind === 'anime' ? 'انیمیشن محبوب' : 'فیلم برگزیده اسکار')
+      const hits = await searchPersianWikipediaMovies(mq, 6)
+      const filtered =
+        kind === 'series'
+          ? hits.filter((h) => h.kind === 'series' || /سریال/.test(h.desc || ''))
+          : kind === 'movie'
+            ? hits.filter((h) => h.kind !== 'series')
+            : kind === 'anime'
+              ? hits.filter((h) => h.genre === 'انیمیشن' || /انیمیشن|انیمه/.test(h.desc || ''))
+              : hits
+      const list = (filtered.length ? filtered : hits).map((it) => ({
+        title: it.title,
+        originalTitle: it.originalTitle || '',
+        kind: (it.genre === 'انیمیشن' ? 'anime' : it.kind === 'series' ? 'series' : 'movie') as WebDiscoverItem['kind'],
+        author: it.sub.replace(/\s*·\s*ویکی‌پدیای فارسی$/, ''),
+        hasPersian: true,
+        year: it.year,
+        genre: it.genre || 'درام',
+        rating: '',
+        pages: 0,
+        total: 0,
+        blurb: it.desc || '',
+        why: 'یافت‌شده از ویکی‌پدیای فارسی با عنوان شناخته‌شده در ایران',
+        poster: it.cover,
+        url: it.url,
+        source: 'ویکی‌پدیای فارسی',
+      }))
+      return mode === 'surprise' ? shuffle(list).slice(0, 2) : list.slice(0, 5)
+    }
+
     if (kind === 'book') {
-      items = await discoverBooksWeb(query, mode, mood)
+      if (sourcePref === 'fa' || persianOnly) {
+        items = await loadPersianBooks()
+      } else {
+        const globalItems = await discoverBooksWeb(query, mode, mood)
+        if (mode === 'search' && isFaQuery) {
+          const faItems = await loadPersianBooks()
+          items = dedupeMediaResults([...faItems, ...globalItems]).slice(0, 6)
+        } else {
+          items = globalItems
+        }
+      }
+    } else if (sourcePref === 'fa') {
+      const faItems = await loadPersianMovies().catch(() => [])
+      items = faItems
+      if (mode === 'search' && faItems.length < 3 && query) {
+        const extra =
+          kind === 'anime'
+            ? await discoverAnimeWeb(query, mode, mood).catch(() => [])
+            : kind === 'series'
+              ? await discoverSeriesWeb(query, mode, mood).catch(() => [])
+              : await discoverMoviesWeb(query, mode, mood).catch(() => [])
+        items = dedupeMediaResults([...faItems, ...extra]).slice(0, 6)
+      }
     } else if (kind === 'anime') {
-      items = await discoverAnimeWeb(query, mode, mood)
+      const [faRes, glRes] = await Promise.allSettled([
+        mode === 'search' && isFaQuery ? loadPersianMovies() : Promise.resolve([]),
+        discoverAnimeWeb(query, mode, mood),
+      ])
+      items = dedupeMediaResults([
+        ...(faRes.status === 'fulfilled' ? faRes.value : []),
+        ...(glRes.status === 'fulfilled' ? glRes.value : []),
+      ]).slice(0, 6)
     } else if (kind === 'series') {
-      items = await discoverSeriesWeb(query, mode, mood)
+      const [faRes, glRes] = await Promise.allSettled([
+        mode === 'search' && isFaQuery ? loadPersianMovies() : Promise.resolve([]),
+        discoverSeriesWeb(query, mode, mood),
+      ])
+      items = dedupeMediaResults([
+        ...(faRes.status === 'fulfilled' ? faRes.value : []),
+        ...(glRes.status === 'fulfilled' ? glRes.value : []),
+      ]).slice(0, 6)
     } else if (kind === 'movie') {
-      items = await discoverMoviesWeb(query, mode, mood)
+      const [faRes, glRes] = await Promise.allSettled([
+        mode === 'search' && isFaQuery ? loadPersianMovies() : Promise.resolve([]),
+        discoverMoviesWeb(query, mode, mood),
+      ])
+      items = dedupeMediaResults([
+        ...(faRes.status === 'fulfilled' ? faRes.value : []),
+        ...(glRes.status === 'fulfilled' ? glRes.value : []),
+      ]).slice(0, 6)
     } else {
       const results = await Promise.allSettled([
+        ...(mode === 'search' && isFaQuery ? [loadPersianMovies()] : []),
         discoverMoviesWeb(query, mode, mood),
         discoverSeriesWeb(query, mode, mood),
         discoverAnimeWeb(query, mode, mood),
@@ -1022,11 +1213,12 @@ app.post('/api/discover/web', async (req, res) => {
       for (const r of results) {
         if (r.status === 'fulfilled') merged.push(...r.value)
       }
-      items = mode === 'surprise' ? shuffle(merged).slice(0, 3) : shuffle(merged).slice(0, 6)
+      const deduped = dedupeMediaResults(merged)
+      items = mode === 'surprise' ? shuffle(deduped).slice(0, 3) : mode === 'search' ? deduped.slice(0, 6) : shuffle(deduped).slice(0, 6)
     }
 
     if (!items.length) {
-      res.status(404).json({ error: 'نتیجه‌ای از جست‌وجوی اینترنتی پیدا نشد. عبارت یا حال‌وهوای دیگری را امتحان کن.' })
+      res.status(404).json({ error: 'نتیجه‌ای از جست‌وجوی اینترنتی پیدا نشد. عبارت یا دسته‌بندی دیگری را امتحان کن.' })
       return
     }
 
@@ -1039,7 +1231,7 @@ app.post('/api/discover/web', async (req, res) => {
       }
     }
 
-    res.json({ items, rawText: '', sources: sources.slice(0, 6), engine: 'web' })
+    res.json({ items, rawText: '', sources: sources.slice(0, 6), engine: sourcePref === 'fa' ? 'fa' : 'web' })
   } catch (err) {
     console.error('[Web Discover error]', err)
     res.status(502).json({ error: 'اتصال به سرویس‌های جست‌وجوی اینترنتی برقرار نشد. دوباره تلاش کن.' })

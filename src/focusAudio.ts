@@ -1,3 +1,10 @@
+import {
+  renderAmbientWav,
+  renderChimeWav,
+  renderPageFlipWav,
+  wavBufferToUrl,
+} from './wavSynth'
+
 export type AmbTrackId = 'rain' | 'wind' | 'fire' | 'cafe' | 'lofi' | 'purr'
 
 export const AMB_TRACKS: { id: AmbTrackId; icon: string; label: string; desc: string }[] = [
@@ -9,40 +16,50 @@ export const AMB_TRACKS: { id: AmbTrackId; icon: string; label: string; desc: st
   { id: 'purr', icon: '🐱', label: 'خرخر گربه', desc: 'آوای آرام گربهٔ کنار میز' },
 ]
 
-function makeNoiseBuffer(ctx: AudioContext, type: 'pink' | 'brown' | 'white', seconds = 3): AudioBuffer {
-  const len = Math.floor(ctx.sampleRate * seconds)
-  const buf = ctx.createBuffer(1, len, ctx.sampleRate)
-  const data = buf.getChannelData(0)
-  let b0 = 0, b1 = 0, b2 = 0, b3 = 0, b4 = 0, b5 = 0, b6 = 0
-  let lastOut = 0
-  for (let i = 0; i < len; i++) {
-    const white = Math.random() * 2 - 1
-    if (type === 'white') {
-      data[i] = white * 0.5
-    } else if (type === 'pink') {
-      b0 = 0.99886 * b0 + white * 0.0555179
-      b1 = 0.99332 * b1 + white * 0.0750759
-      b2 = 0.96900 * b2 + white * 0.1538520
-      b3 = 0.86650 * b3 + white * 0.3104856
-      b4 = 0.55000 * b4 + white * 0.5329522
-      b5 = -0.7616 * b5 - white * 0.0168980
-      data[i] = (b0 + b1 + b2 + b3 + b4 + b5 + b6 + white * 0.5362) * 0.06
-      b6 = white * 0.115926
-    } else {
-      data[i] = (lastOut + 0.02 * white) / 1.02
-      lastOut = data[i]
-      data[i] *= 2.4
+function enableMediaPlaybackSession() {
+  try {
+    const nav = navigator as unknown as { audioSession?: { type: string } }
+    if (nav.audioSession && nav.audioSession.type !== 'playback') {
+      nav.audioSession.type = 'playback'
     }
+  } catch {}
+}
+
+// Per-track volume trim so mixing rain + cafe + lofi together stays balanced and clearly audible
+const TRACK_TRIM: Record<AmbTrackId, number> = {
+  rain: 0.72,
+  wind: 0.76,
+  fire: 0.78,
+  cafe: 0.68,
+  lofi: 0.85,
+  purr: 0.74,
+}
+
+// Cache generated WAV Blob URLs across component remounts so playback starts instantaneously
+const sharedWavUrls: Partial<Record<AmbTrackId | 'chime' | 'pageFlip', string>> = {}
+
+function getWavUrl(key: AmbTrackId | 'chime' | 'pageFlip'): string | null {
+  if (sharedWavUrls[key]) return sharedWavUrls[key]!
+  try {
+    const buf =
+      key === 'chime'
+        ? renderChimeWav(22050)
+        : key === 'pageFlip'
+          ? renderPageFlipWav(22050)
+          : renderAmbientWav(key, 22050)
+    const url = wavBufferToUrl(buf)
+    if (url) sharedWavUrls[key] = url
+    return url
+  } catch {
+    return null
   }
-  return buf
 }
 
 export class FocusAudioEngine {
-  private ctx: AudioContext | null = null
-  private master: GainNode | null = null
-  private gains: Partial<Record<AmbTrackId, GainNode>> = {}
-  private timers: number[] = []
-  private started = false
+  private els: Partial<Record<AmbTrackId, HTMLAudioElement>> = {}
+  private state: AudioContextState | 'unavailable' = 'suspended'
+  private disposed = false
+  private onStateChange?: (state: AudioContextState | 'unavailable') => void
   private volumes: Record<AmbTrackId, number> = {
     rain: 0,
     wind: 0,
@@ -53,289 +70,157 @@ export class FocusAudioEngine {
   }
   private muted = false
 
-  resume() {
-    this.ensure()
-    if (this.ctx && this.ctx.state === 'suspended') {
-      void this.ctx.resume().catch(() => {})
+  constructor(onStateChange?: (state: AudioContextState | 'unavailable') => void) {
+    this.onStateChange = onStateChange
+  }
+
+  getState(): AudioContextState | 'unavailable' {
+    return this.state
+  }
+
+  private setState(next: AudioContextState | 'unavailable') {
+    if (this.state === next) return
+    this.state = next
+    this.onStateChange?.(next)
+  }
+
+  private ensureEl(id: AmbTrackId): HTMLAudioElement | null {
+    if (this.disposed || typeof Audio === 'undefined') return null
+    const existing = this.els[id]
+    if (existing) return existing
+    const url = getWavUrl(id)
+    if (!url) {
+      this.setState('unavailable')
+      return null
+    }
+    const el = new Audio(url)
+    el.loop = true
+    el.preload = 'auto'
+    el.setAttribute('playsinline', '')
+    el.volume = this.muted ? 0 : Math.min(1, this.volumes[id] * TRACK_TRIM[id])
+    el.addEventListener('playing', () => {
+      if (!this.disposed) this.setState('running')
+    })
+    this.els[id] = el
+    return el
+  }
+
+  private syncTrackPlayback(id: AmbTrackId) {
+    if (this.disposed) return
+    const v = this.volumes[id]
+    const shouldPlay = !this.muted && v > 0.02
+    const el = this.els[id] || (shouldPlay ? this.ensureEl(id) : null)
+    if (!el) return
+    el.volume = this.muted ? 0 : Math.min(1, v * TRACK_TRIM[id])
+    if (!shouldPlay) {
+      if (!el.paused) el.pause()
+      return
+    }
+    if (el.paused) {
+      const p = el.play()
+      if (p && typeof p.then === 'function') {
+        p.then(() => {
+          if (!this.disposed) this.setState('running')
+        }).catch(() => {
+          if (!this.disposed) this.setState('suspended')
+        })
+      }
+    } else {
+      this.setState('running')
     }
   }
 
-  private ensure() {
-    if (this.ctx) {
-      if (this.ctx.state === 'suspended') {
-        void this.ctx.resume().catch(() => {})
+  /**
+   * Unlocks and starts all active HTML5 <audio> tracks.
+   * Safe on iOS Safari (media playback channel), Android Chrome, desktop browsers, iframes, and offline GitHub Pages.
+   */
+  unlock() {
+    if (this.disposed) return
+    enableMediaPlaybackSession()
+    const ids = Object.keys(this.volumes) as AmbTrackId[]
+    const anyActive = ids.some((id) => this.volumes[id] > 0.02)
+    if (!anyActive || this.muted) {
+      return
+    }
+    ids.forEach((id) => {
+      if (this.volumes[id] > 0.02) {
+        this.syncTrackPlayback(id)
       }
-      if (this.started) return
-    }
-    const AC = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext
-    if (!AC) return
-    const ctx = new AC()
-    if (ctx.state === 'suspended') {
-      void ctx.resume().catch(() => {})
-    }
-    const master = ctx.createGain()
-    master.gain.value = this.muted ? 0 : 0.95
-    master.connect(ctx.destination)
-    this.ctx = ctx
-    this.master = master
-    this.started = true
+    })
+  }
 
-    const pinkBuf = makeNoiseBuffer(ctx, 'pink', 3.5)
-    const brownBuf = makeNoiseBuffer(ctx, 'brown', 4)
+  resume() {
+    this.unlock()
+  }
 
-    // 1. RAIN
-    {
-      const g = ctx.createGain()
-      g.gain.value = this.volumes.rain * 0.85
-      const src = ctx.createBufferSource()
-      src.buffer = pinkBuf
-      src.loop = true
-      const lp = ctx.createBiquadFilter()
-      lp.type = 'lowpass'
-      lp.frequency.value = 1850
-      const hp = ctx.createBiquadFilter()
-      hp.type = 'highpass'
-      hp.frequency.value = 260
-      src.connect(lp).connect(hp).connect(g).connect(master)
-      src.start()
-      this.gains.rain = g
-
-      // Occasional soft window droplet pings
-      const t = window.setInterval(() => {
-        if (!this.ctx || this.volumes.rain <= 0.02 || this.muted) return
-        if (Math.random() > 0.45) return
-        const osc = this.ctx.createOscillator()
-        const dg = this.ctx.createGain()
-        const now = this.ctx.currentTime
-        const base = 900 + Math.random() * 900
-        osc.type = 'sine'
-        osc.frequency.setValueAtTime(base, now)
-        osc.frequency.exponentialRampToValueAtTime(base * 1.35, now + 0.04)
-        dg.gain.setValueAtTime(0.0001, now)
-        dg.gain.exponentialRampToValueAtTime(0.03 * this.volumes.rain, now + 0.008)
-        dg.gain.exponentialRampToValueAtTime(0.0001, now + 0.09)
-        osc.connect(dg).connect(g)
-        osc.start(now)
-        osc.stop(now + 0.1)
-      }, 280)
-      this.timers.push(t)
-    }
-
-    // 2. WIND
-    {
-      const g = ctx.createGain()
-      g.gain.value = this.volumes.wind * 0.9
-      const src = ctx.createBufferSource()
-      src.buffer = brownBuf
-      src.loop = true
-      const bp = ctx.createBiquadFilter()
-      bp.type = 'bandpass'
-      bp.frequency.value = 340
-      bp.Q.value = 1.6
-      const lfo = ctx.createOscillator()
-      const lfoG = ctx.createGain()
-      lfo.frequency.value = 0.11
-      lfoG.gain.value = 190
-      lfo.connect(lfoG).connect(bp.frequency)
-      lfo.start()
-      src.connect(bp).connect(g).connect(master)
-      src.start()
-      this.gains.wind = g
-    }
-
-    // 3. FIREPLACE
-    {
-      const g = ctx.createGain()
-      g.gain.value = this.volumes.fire * 0.9
-      const src = ctx.createBufferSource()
-      src.buffer = brownBuf
-      src.loop = true
-      const lp = ctx.createBiquadFilter()
-      lp.type = 'lowpass'
-      lp.frequency.value = 210
-      src.connect(lp).connect(g).connect(master)
-      src.start()
-      this.gains.fire = g
-
-      const t = window.setInterval(() => {
-        if (!this.ctx || this.volumes.fire <= 0.02 || this.muted) return
-        if (Math.random() > 0.55) return
-        const now = this.ctx.currentTime
-        const osc = this.ctx.createOscillator()
-        const cg = this.ctx.createGain()
-        osc.type = 'triangle'
-        osc.frequency.setValueAtTime(1400 + Math.random() * 1900, now)
-        cg.gain.setValueAtTime(0.0001, now)
-        cg.gain.exponentialRampToValueAtTime(0.08 * this.volumes.fire, now + 0.004)
-        cg.gain.exponentialRampToValueAtTime(0.0001, now + 0.032)
-        osc.connect(cg).connect(g)
-        osc.start(now)
-        osc.stop(now + 0.035)
-      }, 220)
-      this.timers.push(t)
-    }
-
-    // 4. CAFE
-    {
-      const g = ctx.createGain()
-      g.gain.value = this.volumes.cafe * 0.75
-      const src = ctx.createBufferSource()
-      src.buffer = pinkBuf
-      src.loop = true
-      const bp = ctx.createBiquadFilter()
-      bp.type = 'bandpass'
-      bp.frequency.value = 520
-      bp.Q.value = 0.7
-      const lfo = ctx.createOscillator()
-      const lfoG = ctx.createGain()
-      lfo.frequency.value = 0.24
-      lfoG.gain.value = 120
-      lfo.connect(lfoG).connect(bp.frequency)
-      lfo.start()
-      src.connect(bp).connect(g).connect(master)
-      src.start()
-      this.gains.cafe = g
-    }
-
-    // 5. LO-FI NIGHT CHORDS
-    {
-      const g = ctx.createGain()
-      g.gain.value = this.volumes.lofi * 0.65
-      const lp = ctx.createBiquadFilter()
-      lp.type = 'lowpass'
-      lp.frequency.value = 920
-      lp.connect(g).connect(master)
-      this.gains.lofi = g
-
-      const chords = [
-        [220.0, 261.63, 329.63, 392.0], // Am7
-        [174.61, 220.0, 261.63, 329.63], // Fmaj7
-        [196.0, 246.94, 293.66, 392.0], // G6
-        [164.81, 196.0, 246.94, 293.66], // Em7
-      ]
-      let step = 0
-      const playChord = () => {
-        if (!this.ctx || this.volumes.lofi <= 0.02 || this.muted) return
-        const now = this.ctx.currentTime
-        const chord = chords[step % chords.length]
-        step++
-        chord.forEach((freq, idx) => {
-          if (!this.ctx) return
-          const osc = this.ctx.createOscillator()
-          const ng = this.ctx.createGain()
-          osc.type = idx === 0 ? 'sine' : 'triangle'
-          const t0 = now + idx * 0.16
-          osc.frequency.setValueAtTime(freq, t0)
-          ng.gain.setValueAtTime(0.0001, t0)
-          ng.gain.exponentialRampToValueAtTime(idx === 0 ? 0.13 : 0.065, t0 + 0.18)
-          ng.gain.exponentialRampToValueAtTime(0.0001, t0 + 3.8)
-          osc.connect(ng).connect(lp)
-          osc.start(t0)
-          osc.stop(t0 + 4.0)
-        })
-      }
-      playChord()
-      const t = window.setInterval(playChord, 3900)
-      this.timers.push(t)
-    }
-
-    // 6. CAT PURR
-    {
-      const g = ctx.createGain()
-      g.gain.value = this.volumes.purr * 0.6
-      const osc = ctx.createOscillator()
-      osc.type = 'sawtooth'
-      osc.frequency.value = 26
-      const lp = ctx.createBiquadFilter()
-      lp.type = 'lowpass'
-      lp.frequency.value = 120
-      const breath = ctx.createOscillator()
-      const breathG = ctx.createGain()
-      breath.frequency.value = 0.38 // breathing ~22/min purr wave
-      breathG.gain.value = 0.35
-      const amp = ctx.createGain()
-      amp.gain.value = 0.55
-      breath.connect(breathG).connect(amp.gain)
-      osc.connect(lp).connect(amp).connect(g).connect(master)
-      osc.start()
-      breath.start()
-      this.gains.purr = g
+  /**
+   * Stores initial track volume without calling play() outside a user gesture.
+   */
+  primeVolume(id: AmbTrackId, vol: number) {
+    this.volumes[id] = Math.max(0, Math.min(1, vol))
+    const el = this.els[id]
+    if (el) {
+      el.volume = this.muted ? 0 : Math.min(1, this.volumes[id] * TRACK_TRIM[id])
     }
   }
 
   setVolume(id: AmbTrackId, vol: number) {
     const v = Math.max(0, Math.min(1, vol))
     this.volumes[id] = v
-    this.ensure()
-    if (this.ctx && this.ctx.state === 'suspended') {
-      void this.ctx.resume().catch(() => {})
-    }
-    const g = this.gains[id]
-    if (g && this.ctx) {
-      const scale = id === 'rain' ? 0.95 : id === 'lofi' ? 0.85 : id === 'purr' ? 0.75 : id === 'cafe' ? 0.85 : 0.95
-      g.gain.setTargetAtTime(v * scale, this.ctx.currentTime, 0.05)
+    enableMediaPlaybackSession()
+    this.syncTrackPlayback(id)
+    if (v <= 0.02 && !Object.values(this.volumes).some((x) => x > 0.02)) {
+      this.setState('suspended')
     }
   }
 
   setMuted(m: boolean) {
     this.muted = m
-    this.ensure()
-    if (this.ctx && this.ctx.state === 'suspended') {
-      void this.ctx.resume().catch(() => {})
-    }
-    if (this.master && this.ctx) {
-      this.master.gain.setTargetAtTime(m ? 0 : 0.95, this.ctx.currentTime, 0.05)
-    }
-  }
-
-  chime() {
-    this.ensure()
-    if (!this.ctx || !this.master) return
-    const now = this.ctx.currentTime
-    ;[523.25, 659.25, 783.99, 1046.5].forEach((f, i) => {
-      if (!this.ctx || !this.master) return
-      const osc = this.ctx.createOscillator()
-      const g = this.ctx.createGain()
-      osc.type = 'sine'
-      osc.frequency.setValueAtTime(f, now + i * 0.14)
-      g.gain.setValueAtTime(0.0001, now + i * 0.14)
-      g.gain.exponentialRampToValueAtTime(0.14, now + i * 0.14 + 0.03)
-      g.gain.exponentialRampToValueAtTime(0.0001, now + i * 0.14 + 1.2)
-      osc.connect(g).connect(this.master)
-      osc.start(now + i * 0.14)
-      osc.stop(now + i * 0.14 + 1.3)
+    enableMediaPlaybackSession()
+    ;(Object.keys(this.volumes) as AmbTrackId[]).forEach((id) => {
+      const el = this.els[id]
+      if (m) {
+        if (el) {
+          el.volume = 0
+          el.pause()
+        }
+      } else if (this.volumes[id] > 0.02) {
+        this.syncTrackPlayback(id)
+      }
     })
   }
 
+  chime() {
+    if (this.disposed || this.muted || typeof Audio === 'undefined') return
+    enableMediaPlaybackSession()
+    const url = getWavUrl('chime')
+    if (!url) return
+    const el = new Audio(url)
+    el.setAttribute('playsinline', '')
+    el.volume = 0.65
+    void el.play().catch(() => {})
+  }
+
   pageFlip() {
-    if (this.muted || !this.ctx || !this.master || this.ctx.state !== 'running') return
-    const now = this.ctx.currentTime
-    const buf = makeNoiseBuffer(this.ctx, 'white', 0.22)
-    const src = this.ctx.createBufferSource()
-    src.buffer = buf
-    const bp = this.ctx.createBiquadFilter()
-    bp.type = 'bandpass'
-    bp.frequency.setValueAtTime(1400, now)
-    bp.frequency.exponentialRampToValueAtTime(620, now + 0.18)
-    bp.Q.value = 1.4
-    const g = this.ctx.createGain()
-    g.gain.setValueAtTime(0.0001, now)
-    g.gain.exponentialRampToValueAtTime(0.055, now + 0.04)
-    g.gain.exponentialRampToValueAtTime(0.0001, now + 0.2)
-    src.connect(bp).connect(g).connect(this.master)
-    src.start(now)
-    src.stop(now + 0.22)
+    if (this.disposed || this.muted || typeof Audio === 'undefined') return
+    const url = getWavUrl('pageFlip')
+    if (!url) return
+    const el = new Audio(url)
+    el.setAttribute('playsinline', '')
+    el.volume = 0.42
+    void el.play().catch(() => {})
   }
 
   dispose() {
-    this.timers.forEach((t) => window.clearInterval(t))
-    this.timers = []
-    if (this.ctx) {
-      void this.ctx.close().catch(() => {})
-      this.ctx = null
-    }
-    this.started = false
-    this.gains = {}
-    this.master = null
+    this.disposed = true
+    ;(Object.keys(this.els) as AmbTrackId[]).forEach((id) => {
+      const el = this.els[id]
+      if (el) {
+        el.pause()
+        el.removeAttribute('src')
+        el.load()
+      }
+    })
+    this.els = {}
   }
 }

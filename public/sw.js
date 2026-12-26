@@ -1,4 +1,4 @@
-const C = 'lunar-v7';
+const C = 'lunar-v8';
 self.addEventListener('install', e => {
   self.skipWaiting();
   e.waitUntil(

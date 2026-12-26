@@ -7,9 +7,24 @@ import {
   pickPlayableFallback,
   stepQueueIndex,
 } from './musicQueue'
+import { renderMusicTrackWav, wavBufferToUrl } from './wavSynth'
 
 export type { Track }
 export { BUILT_IN_TRACKS, isSynthSrc }
+
+const trackWavCache = new Map<string, string>()
+
+function getBuiltInTrackWavUrl(src: string): string | null {
+  const hit = trackWavCache.get(src)
+  if (hit) return hit
+  try {
+    const url = wavBufferToUrl(renderMusicTrackWav(src, 22050))
+    if (url) trackWavCache.set(src, url)
+    return url
+  } catch {
+    return null
+  }
+}
 
 const KEY = 'lunar-music-urls'
 const POS = 'lunar-pos'
@@ -158,15 +173,30 @@ function stopSynthNodes() {
   synth.playing = false
 }
 
+function enableMusicSession() {
+  try {
+    const nav = navigator as unknown as { audioSession?: { type: string } }
+    if (nav.audioSession && nav.audioSession.type !== 'playback') {
+      nav.audioSession.type = 'playback'
+    }
+  } catch {}
+}
+
 function getOrCreateSynth(): SynthState | null {
   if (typeof window === 'undefined') return null
+  enableMusicSession()
   const Ctor = window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext
   if (!Ctor) return null
   if (!synth) {
     const ctx = new Ctor()
+    const comp = ctx.createDynamicsCompressor()
+    comp.threshold.value = -16
+    comp.knee.value = 18
+    comp.ratio.value = 4
     const master = ctx.createGain()
-    master.gain.value = getVol() * 0.45
-    master.connect(ctx.destination)
+    master.gain.value = Math.max(0.05, getVol() * 0.92)
+    master.connect(comp)
+    comp.connect(ctx.destination)
     synth = {
       ctx,
       master,
@@ -179,10 +209,17 @@ function getOrCreateSynth(): SynthState | null {
       trackId: '',
     }
   }
+  try {
+    const silent = synth.ctx.createBuffer(1, 1, 22050)
+    const src = synth.ctx.createBufferSource()
+    src.buffer = silent
+    src.connect(synth.ctx.destination)
+    src.start(0)
+  } catch {}
   if (synth.ctx.state === 'suspended') {
-    void synth.ctx.resume().catch(() => {})
+    void synth.ctx.resume().then(() => emit()).catch(() => {})
   }
-  synth.master.gain.setTargetAtTime(getVol() * 0.45, synth.ctx.currentTime, 0.08)
+  synth.master.gain.setTargetAtTime(Math.max(0.05, getVol() * 0.92), synth.ctx.currentTime, 0.06)
   return synth
 }
 
@@ -367,8 +404,8 @@ function startSynthTrack(src: string, resetElapsed = true) {
 function el(): HTMLAudioElement {
   if (!a) {
     const e = new Audio()
-    e.preload = 'none'
-    e.volume = Number(localStorage.getItem('lunar-vol') || 0.45)
+    e.preload = 'auto'
+    e.volume = getVol()
     e.setAttribute('playsinline', '')
     a = e
     ;['play', 'pause', 'loadedmetadata', 'durationchange', 'waiting', 'playing', 'ratechange', 'volumechange', 'error'].forEach((ev) =>
@@ -435,6 +472,25 @@ export async function playTrack(t: Track, q?: Track[]): Promise<boolean> {
   }
 
   if (isSynthSrc(t.src)) {
+    enableMusicSession()
+    const wavUrl = getBuiltInTrackWavUrl(t.src)
+    if (wavUrl) {
+      stopSynthNodes()
+      const e = el()
+      e.loop = true
+      e.src = wavUrl
+      e.volume = getVol()
+      e.defaultPlaybackRate = rate
+      e.playbackRate = rate
+      setMS()
+      emit()
+      try {
+        await e.play()
+        return true
+      } catch {
+        // Fall back to Web Audio only if HTML5 playback was rejected
+      }
+    }
     if (a) {
       try {
         a.pause()
@@ -449,6 +505,7 @@ export async function playTrack(t: Track, q?: Track[]): Promise<boolean> {
 
   // Stop synth when playing external/file audio
   stopSynthNodes()
+  if (a) a.loop = false
 
   const e = el()
   e.src = t.src
@@ -486,12 +543,20 @@ function nextQ() {
 }
 
 export function isPlaying() {
-  if (cur && isSynthSrc(cur.src)) return Boolean(synth?.playing)
+  if (cur && isSynthSrc(cur.src) && synth?.playing) return true
   return Boolean(a && !a.paused)
 }
 
 export async function play(): Promise<boolean> {
+  enableMusicSession()
   if (cur && isSynthSrc(cur.src)) {
+    if (a && a.src && a.src.startsWith('blob:')) {
+      try {
+        await a.play()
+        emit()
+        return true
+      } catch {}
+    }
     return startSynthTrack(cur.src, false)
   }
   const e = el()
@@ -513,10 +578,9 @@ export async function play(): Promise<boolean> {
 export function pause() {
   if (cur && isSynthSrc(cur.src)) {
     stopSynthNodes()
-    emit()
-    return
   }
   if (a) a.pause()
+  emit()
 }
 
 export function stop() {
@@ -596,11 +660,20 @@ export function setVol(v: number) {
   const clamped = Math.max(0, Math.min(1, v))
   localStorage.setItem('lunar-vol', String(clamped))
   if (a) a.volume = clamped
-  if (synth) synth.master.gain.setTargetAtTime(clamped * 0.45, synth.ctx.currentTime, 0.06)
+  if (synth) synth.master.gain.setTargetAtTime(clamped * 0.92, synth.ctx.currentTime, 0.06)
   emit()
 }
 
-export const getVol = () => Number(localStorage.getItem('lunar-vol') || 0.45)
+export const getVol = () => {
+  try {
+    const raw = localStorage.getItem('lunar-vol')
+    if (raw === null || raw === '') return 0.78
+    const n = Number(raw)
+    return Number.isFinite(n) ? Math.max(0, Math.min(1, n)) : 0.78
+  } catch {
+    return 0.78
+  }
+}
 
 export function setSleep(min: number) {
   window.clearTimeout(sleepT)
@@ -624,12 +697,13 @@ export const hasCurrent = () => !!cur
 export function snap() {
   const e = a
   const isSynth = Boolean(cur && isSynthSrc(cur.src))
-  const playing = isSynth ? Boolean(synth?.playing) : Boolean(e && !e.paused)
+  const usingBlob = Boolean(isSynth && e && e.src && e.src.startsWith('blob:'))
+  const playing = usingBlob ? Boolean(e && !e.paused) : isSynth ? Boolean(synth?.playing) : Boolean(e && !e.paused)
   const live = Boolean(cur && !isSynth && (cur.kind === 'radio' || (e && !isFinite(e.duration) && e.readyState > 0)))
   return {
     cur,
     playing,
-    time: isSynth ? (synth?.elapsed || 0) : (e ? e.currentTime : 0),
+    time: usingBlob ? (e ? e.currentTime : 0) : isSynth ? (synth?.elapsed || 0) : (e ? e.currentTime : 0),
     dur: isSynth ? 0 : (e && isFinite(e.duration) ? e.duration : 0),
     rate,
     vol: getVol(),
