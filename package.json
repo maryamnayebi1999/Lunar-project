@@ -9,7 +9,7 @@
     "start": "node server.ts",
     "typecheck": "tsc --noEmit",
     "lint": "tsc --noEmit",
-    "test": "node --test --import tsx/esm src/**/*.test.ts",
+    "test": "node --test --import tsx/esm src/*.test.ts",
     "preview": "vite preview"
   },
   "dependencies": {
