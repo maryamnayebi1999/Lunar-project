@@ -1,8 +1,17 @@
-const C = 'lunar-v9';
+const C = 'lunar-v10';
 self.addEventListener('install', e => {
   self.skipWaiting();
   e.waitUntil(
-    caches.open(C).then(c => c.addAll(['./', 'room.jpg', 'manifest.webmanifest']).catch(() => {}))
+    caches.open(C).then(c => c.addAll([
+      './',
+      'room.jpg',
+      'manifest.webmanifest',
+      'icon-192.png',
+      'icon-512.png',
+      'icon-maskable-512.png',
+      'apple-touch-icon.png',
+      'favicon-32.png',
+    ]).catch(() => {}))
   );
 });
 self.addEventListener('activate', e =>

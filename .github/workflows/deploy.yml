@@ -77,6 +77,11 @@ jobs:
           test -f dist/room.jpg
           test -f dist/sw.js
           test -f dist/manifest.webmanifest
+          test -f dist/icon-192.png
+          test -f dist/icon-512.png
+          test -f dist/icon-maskable-512.png
+          test -f dist/apple-touch-icon.png
+          test -f dist/favicon.ico
           test -d dist/scenes
           test -d dist/art
           touch dist/.nojekyll
