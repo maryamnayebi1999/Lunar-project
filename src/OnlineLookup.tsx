@@ -10,6 +10,7 @@ export default function OnlineLookup({
 }) {
   const [q, setQ] = useState('')
   const [srcMode, setSrcMode] = useState<SourceMode>('all')
+  const [mediaFilter, setMediaFilter] = useState<'all' | 'movie' | 'series' | 'anime'>('all')
   const [res, setRes] = useState<Res[] | null>(null)
   const [busy, setBusy] = useState('')
   const [err, setErr] = useState('')
@@ -47,11 +48,21 @@ export default function OnlineLookup({
     setQ('')
   }
 
+  const visibleRes =
+    kind === 'movie' && res
+      ? res.filter((r) => {
+          if (mediaFilter === 'all') return true
+          if (mediaFilter === 'anime') return /انیمه|AniList|Kitsu/.test(r.src) || r.genre === 'انیمیشن'
+          if (mediaFilter === 'series') return r.kind === 'series'
+          return r.kind !== 'series'
+        })
+      : res
+
   return (
     <div className="olk">
       <div className="olh">
         <b>
-          جست‌وجوی سریع {kind === 'book' ? 'کتاب' : kind === 'movie' ? 'فیلم و سریال' : 'محصول آرایشی'}
+          جست‌وجوی سریع {kind === 'book' ? 'کتاب' : kind === 'movie' ? 'فیلم، سریال و انیمه' : 'محصول آرایشی'}
         </b>
         {kind !== 'beauty' ? (
           <div className="ol-src-sw" role="group" aria-label="منبع جست‌وجو">
@@ -79,6 +90,22 @@ export default function OnlineLookup({
           <small className="muted">منابع آزاد وب</small>
         )}
       </div>
+      {kind === 'movie' && (
+        <div className="ol-src-sw" style={{ marginBottom: 8 }} role="group" aria-label="فیلتر نوع اثر">
+          {(
+            [
+              ['all', 'همه'],
+              ['movie', 'فیلم'],
+              ['series', 'سریال'],
+              ['anime', 'انیمه'],
+            ] as const
+          ).map(([k, lbl]) => (
+            <button key={k} type="button" className={mediaFilter === k ? 'on' : ''} onClick={() => setMediaFilter(k)}>
+              {lbl}
+            </button>
+          ))}
+        </div>
+      )}
       <form
         className="olf"
         onSubmit={(e) => {
@@ -91,9 +118,9 @@ export default function OnlineLookup({
           onChange={(e) => setQ(e.target.value)}
           placeholder={
             kind === 'book'
-              ? 'نام کتاب یا نویسنده (فارسی یا انگلیسی، مثلاً شازده کوچولو)'
+              ? 'نام کتاب یا نویسنده (فارسی یا انگلیسی — با ترجمه خودکار)'
               : kind === 'movie'
-                ? 'نام فیلم یا سریال (فارسی یا انگلیسی، مثلاً میان‌ستاره‌ای یا جدایی نادر)'
+                ? 'نام فیلم، سریال یا انیمه (فارسی یا انگلیسی — مثلاً حمله به تایتان)'
                 : 'نام و برند محصول (انگلیسی)'
           }
           enterKeyHint="search"
@@ -103,9 +130,9 @@ export default function OnlineLookup({
         </button>
       </form>
       {err && <small className="olerr">{err}</small>}
-      {res && res.length > 0 && (
+      {visibleRes && visibleRes.length > 0 && (
         <div className="olres">
-          {res.map((r) => (
+          {visibleRes.map((r) => (
             <div className="olc" key={r.id}>
               {r.cover ? (
                 <img src={r.cover} alt={r.title} loading="lazy" referrerPolicy="no-referrer" />

@@ -6,6 +6,7 @@ import { blip } from './sound'
 import { confetti } from './ui'
 import { usePlayer, toggle as toggleMusic, next as nextMusic, BUILT_IN_TRACKS } from './music'
 import { applyMasterProfile } from './profileApply'
+import { useCloudSync } from './CloudSyncContext'
 
 const MOOD_LIST = [
   { id: 'happy', icon: '😊', label: 'شاد' },
@@ -57,6 +58,7 @@ export default function HomeHub({
   const [breathSec, setBreathSec] = useState(BREATH_PHASES[0].secs)
   const [profileNotice, setProfileNotice] = useState('')
   const musicP = usePlayer()
+  const cloud = useCloudSync()
 
   const today = todayIso()
   const water = +(s.dayNotes['water:' + today] || 0)
@@ -195,6 +197,19 @@ export default function HomeHub({
             </div>
           </div>
           <div className="hhub-hacts">
+            <button
+              type="button"
+              className="hhub-icbtn"
+              onClick={() => onOpenSec('settings')}
+              title={
+                cloud.user
+                  ? `همگام‌سازی گوگل (${cloud.syncStatus === 'synced' ? 'همگام' : cloud.syncStatus === 'syncing' ? 'در حال همگام‌سازی' : cloud.syncStatus === 'offline' ? 'آفلاین' : 'بررسی'})`
+                  : 'ورود با گوگل و همگام‌سازی ابری'
+              }
+              aria-label="همگام‌سازی گوگل"
+            >
+              {cloud.user ? (cloud.syncStatus === 'offline' ? '📴' : '☁️') : '☁'}
+            </button>
             <button type="button" className="hhub-icbtn" onClick={() => onOpenSec('companion')} title="دستیار ماه">
               <Ico k="moon" size={20} />
             </button>

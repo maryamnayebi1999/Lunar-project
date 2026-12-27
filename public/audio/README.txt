@@ -1,3 +1,7 @@
-Put CC0 / royalty-free audio files (mp3/ogg) in this folder and list them in playlist.json, e.g.
-["ambient1.mp3","piano.mp3"]  or  [{"title":"Calm","src":"calm.mp3"}]
-Free CC0 sources: sfxmint.com/free-music, kaino.dev/library/music, freemusicarchive.org (CC0 filter), lotsofsounds.com
+Real public-domain / CC nature & study ambient recordings (seamless MP3 loops, cached offline by Service Worker):
+- amb-rain.mp3: Sound of rain (Wikimedia Commons)
+- amb-wind.mp3: Outdoor forest/wind ambience (Wikimedia Commons, Public Domain)
+- amb-fire.mp3: Campfire crackling ambience (Wikimedia Commons)
+- amb-cafe.mp3: Cozy cafe ambience (Wikimedia Commons, CC0)
+- amb-lofi.mp3: Erik Satie - Gymnopedie No. 1 piano (Wikimedia Commons, Public Domain)
+- amb-purr.mp3: Cat purring (Wikimedia Commons)

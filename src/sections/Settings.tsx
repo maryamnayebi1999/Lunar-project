@@ -5,8 +5,10 @@ import { addUrl, removeUrl, getList, loadList, next, setVol, getVol, usePlayer, 
 import { penMode, setPenMode } from '../pen'
 import { useS, exportJson, validate, empty, useL } from '../store'
 import { formatBytes, getStorageSummary, requestPersistentStorage, StorageSummary } from '../idbStore'
+import { useCloudSync } from '../CloudSyncContext'
 export default function Settings(){
   const{s,set}=useS();const l=useL()
+  const cloud=useCloudSync()
   const imp=(f?:File)=>{if(!f)return;f.text().then(t=>{try{const o=validate(JSON.parse(t));if(!o)return alert(l('فایل نامعتبر','Invalid file'));if(confirm(l('داده‌های فعلی جایگزین شود؟','Replace current data?')))set(()=>o)}catch{alert(l('فایل نامعتبر','Invalid file'))}})}
   const st=(p:object)=>set(x=>({...x,settings:{...x.settings,...p}}))
   const[pm,setPm]=useState(penMode());const[tr,setTr]=useState(getList());const[url,setUrl]=useState('');const musicP=usePlayer()
@@ -23,6 +25,31 @@ export default function Settings(){
   const quotaBytes=storage?.quotaBytes??(250*1024*1024)
   const pct=storage?.pct??Math.min(100,usedBytes/quotaBytes*100)
   return <div>
+    <div className="card">
+      <div className="row" style={{justifyContent:'space-between',alignItems:'center',gap:8,flexWrap:'wrap'}}>
+        <b>☁️ {l('همگام‌سازی ابری با حساب گوگل','Google Cloud Sync')}</b>
+        {cloud.user&&<small className="muted">{cloud.syncStatus==='syncing'?l('در حال همگام‌سازی…','Syncing…'):cloud.syncStatus==='synced'?l('همگام است','Synced'):cloud.syncStatus==='offline'?l('آفلاین (ذخیره روی دستگاه)','Offline (saved locally)'):cloud.syncStatus==='error'?l('نیاز به بررسی','Attention needed'):''}</small>}
+      </div>
+      {!cloud.user?<>
+        <p className="muted" style={{margin:'8px 0'}}>{l('با ورود به حساب گوگل، هر تغییری در پلنر (کارها، کتاب‌ها، فیلم‌ها، ژورنال، رژیم غذایی، لیست خرید و تنظیمات) به‌صورت زنده روی گوشی، تبلت و لپ‌تاپ همگام می‌شود و در حالت آفلاین هم روی دستگاه در دسترس می‌ماند.','Sign in with Google to sync your planner live across phone, tablet, and laptop while keeping offline access on every device.')}</p>
+        <div className="row">
+          <button type="button" onClick={()=>{void cloud.signInWithGoogle()}} disabled={!cloud.authReady}>🔐 {l('ورود با حساب گوگل','Sign in with Google')}</button>
+        </div>
+      </>:<>
+        <div className="row" style={{alignItems:'center',gap:10,margin:'8px 0',flexWrap:'wrap'}}>
+          {cloud.user.photoURL&&<img src={cloud.user.photoURL} alt="" referrerPolicy="no-referrer" style={{width:34,height:34,borderRadius:'50%',objectFit:'cover'}}/>}
+          <div style={{flex:1,minWidth:160}}>
+            <div><b>{cloud.user.displayName||l('حساب گوگل','Google Account')}</b></div>
+            <small className="muted">{cloud.user.email}</small>
+          </div>
+          <button type="button" onClick={()=>{void cloud.syncNow()}} disabled={cloud.syncStatus==='syncing'}>↻ {l('همگام‌سازی الان','Sync now')}</button>
+          <button type="button" onClick={()=>{void cloud.signOutCloud()}}>{l('خروج','Sign out')}</button>
+        </div>
+        {cloud.lastSyncedAt&&<small className="muted">{l('آخرین همگام‌سازی: ','Last synced: ')}{new Date(cloud.lastSyncedAt).toLocaleTimeString(s.settings.lang==='fa'?'fa-IR':'en-US',{hour:'2-digit',minute:'2-digit'})}</small>}
+        {cloud.trimmedWarning&&<small className="muted" style={{display:'block',marginTop:6}}>{l('توجه: عکس‌های خیلی حجیم فقط در حافظهٔ آفلاین همین دستگاه نگهداری می‌شوند تا سهمیهٔ ابری پر نشود.','Note: very large images stay stored locally on this device so cloud quota is preserved.')}</small>}
+      </>}
+      {cloud.syncError&&<small style={{display:'block',marginTop:6,color:'#ff9aa8'}}>{cloud.syncError}</small>}
+    </div>
     <div className="card">
       <div className="row" style={{justifyContent:'space-between',alignItems:'center'}}>
         <b>💾 {l('حافظهٔ توسعه‌یافتهٔ پلنر','Expanded Planner Storage')}</b>

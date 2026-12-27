@@ -25,17 +25,27 @@ function enableMediaPlaybackSession() {
   } catch {}
 }
 
-// Per-track volume trim so mixing rain + cafe + lofi together stays balanced and clearly audible
-const TRACK_TRIM: Record<AmbTrackId, number> = {
-  rain: 0.72,
-  wind: 0.76,
-  fire: 0.78,
-  cafe: 0.68,
-  lofi: 0.85,
-  purr: 0.74,
+// Real recorded public-domain / CC0 ambient loops stored in public/audio/
+const REAL_AUDIO_SRC: Record<AmbTrackId, string> = {
+  rain: 'audio/amb-rain.mp3',
+  wind: 'audio/amb-wind.mp3',
+  fire: 'audio/amb-fire.mp3',
+  cafe: 'audio/amb-cafe.mp3',
+  lofi: 'audio/amb-lofi.mp3',
+  purr: 'audio/amb-purr.mp3',
 }
 
-// Cache generated WAV Blob URLs across component remounts so playback starts instantaneously
+// Per-track volume trim so mixing real recordings together stays warm and balanced
+const TRACK_TRIM: Record<AmbTrackId, number> = {
+  rain: 0.78,
+  wind: 0.72,
+  fire: 0.80,
+  cafe: 0.65,
+  lofi: 0.62,
+  purr: 0.84,
+}
+
+// Cache generated fallback WAV Blob URLs across component remounts
 const sharedWavUrls: Partial<Record<AmbTrackId | 'chime' | 'pageFlip', string>> = {}
 
 function getWavUrl(key: AmbTrackId | 'chime' | 'pageFlip'): string | null {
@@ -57,6 +67,7 @@ function getWavUrl(key: AmbTrackId | 'chime' | 'pageFlip'): string | null {
 
 export class FocusAudioEngine {
   private els: Partial<Record<AmbTrackId, HTMLAudioElement>> = {}
+  private fellBack: Partial<Record<AmbTrackId, boolean>> = {}
   private state: AudioContextState | 'unavailable' = 'suspended'
   private disposed = false
   private onStateChange?: (state: AudioContextState | 'unavailable') => void
@@ -88,18 +99,24 @@ export class FocusAudioEngine {
     if (this.disposed || typeof Audio === 'undefined') return null
     const existing = this.els[id]
     if (existing) return existing
-    const url = getWavUrl(id)
-    if (!url) {
-      this.setState('unavailable')
-      return null
-    }
-    const el = new Audio(url)
+    const el = new Audio(REAL_AUDIO_SRC[id])
     el.loop = true
     el.preload = 'auto'
     el.setAttribute('playsinline', '')
     el.volume = this.muted ? 0 : Math.min(1, this.volumes[id] * TRACK_TRIM[id])
     el.addEventListener('playing', () => {
       if (!this.disposed) this.setState('running')
+    })
+    el.addEventListener('error', () => {
+      if (this.disposed || this.fellBack[id]) return
+      this.fellBack[id] = true
+      const fallbackUrl = getWavUrl(id)
+      if (!fallbackUrl) return
+      el.src = fallbackUrl
+      el.load()
+      if (!this.muted && this.volumes[id] > 0.02) {
+        void el.play().catch(() => {})
+      }
     })
     this.els[id] = el
     return el

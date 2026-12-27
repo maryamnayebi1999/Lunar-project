@@ -12,6 +12,11 @@ import {
   searchPersianWikipediaBooks,
   searchPersianWikipediaMovies,
 } from './src/persianMedia.ts'
+import {
+  filterExcludedItems,
+  isMostlyEnglish,
+  quickDictTranslateFaToEn,
+} from './src/translate.ts'
 
 const __filename = fileURLToPath(import.meta.url)
 const __dirname = path.dirname(__filename)
@@ -605,22 +610,121 @@ function moodToAnimeGenre(mood: string): string {
 
 const hasPersian = (s: string) => /[\u0600-\u06FF]/.test(s)
 
+const translateCache = new Map<string, string>()
+let translateCooldownUntil = 0
+
+async function translateTextsWithAi(texts: string[], to: 'fa' | 'en'): Promise<string[]> {
+  if (!texts.length) return []
+  const out = texts.map((t) => translateCache.get(`${to}:${t}`) || t)
+  if (Date.now() < translateCooldownUntil) return out
+  const missingIdx: number[] = []
+  const missingTexts: string[] = []
+  texts.forEach((t, i) => {
+    const s = String(t || '').trim()
+    if (!s) return
+    if (to === 'fa' && !isMostlyEnglish(s)) return
+    if (to === 'en' && !hasPersian(s)) return
+    if (translateCache.has(`${to}:${s}`)) return
+    missingIdx.push(i)
+    missingTexts.push(s.slice(0, 420))
+  })
+  if (!missingTexts.length) return out
+
+  const ai = getAiClient()
+  if (!ai) return out
+
+  try {
+    const targetLabel = to === 'fa' ? 'فارسی روان، طبیعی و دقیق' : 'concise English search query/title'
+    const prompt =
+      to === 'fa'
+        ? `آرایهٔ JSON زیر را به فارسی روان و طبیعی ترجمه کن. نام‌های خاص مشهور فیلم/کتاب/نویسنده/سریال را با ترجمه یا عنوان شناخته‌شده در فارسی بنویس و آرایهٔ JSON هم‌طول برگردان (فقط آرایهٔ رشته‌ها):\n${JSON.stringify(missingTexts)}`
+        : `Translate each Persian item in this JSON array into its most common official English title/search term (for books, authors, movies, series, anime, or food recipes). Return ONLY a JSON string array of the exact same length:\n${JSON.stringify(missingTexts)}`
+    const aiCall = ai.interactions.create({
+      model: 'gemini-3.5-flash-lite',
+      input: prompt,
+      system_instruction: `تو مترجم دقیق چندزبانه هستی. خروجی فقط یک آرایهٔ JSON معتبر به زبان ${targetLabel} است.`,
+      response_format: {
+        type: 'text',
+        mime_type: 'application/json',
+        schema: {
+          type: 'object',
+          properties: {
+            translations: { type: 'array', items: { type: 'string' } },
+          },
+          required: ['translations'],
+        },
+      },
+      store: false,
+    })
+    const interaction = await Promise.race([
+      aiCall,
+      new Promise<never>((_, reject) => setTimeout(() => reject(new Error('translate timeout')), 7000)),
+    ])
+    const parsed = extractJsonObject(interaction.output_text || '')
+    const arr = Array.isArray(parsed?.translations) ? parsed.translations : []
+    if (arr.length === missingTexts.length) {
+      missingIdx.forEach((origI, j) => {
+        const tr = String(arr[j] || '').trim()
+        if (tr) {
+          out[origI] = tr
+          if (translateCache.size > 1200) {
+            const first = translateCache.keys().next().value
+            if (first) translateCache.delete(first)
+          }
+          translateCache.set(`${to}:${texts[origI]}`, tr)
+        }
+      })
+    }
+  } catch (err) {
+    const msg = (err as Error)?.message || String(err)
+    const status = (err as { status?: number })?.status
+    if (status === 429 || /429|RESOURCE_EXHAUSTED|Rate limit/i.test(msg)) {
+      translateCooldownUntil = Date.now() + 25_000
+    }
+    console.warn('[Translate AI fallback]', msg)
+  }
+  return out
+}
+
+app.post('/api/translate', async (req, res) => {
+  const to = req.body?.to === 'en' ? 'en' : 'fa'
+  const raw = Array.isArray(req.body?.texts) ? req.body.texts : []
+  const texts = raw.slice(0, 24).map((t: unknown) => sanitizeText(t, 450))
+  if (!texts.length) {
+    res.json({ translations: [] })
+    return
+  }
+  const translations = await translateTextsWithAi(texts, to)
+  res.json({ translations })
+})
+
 async function resolveSearchQuery(query: string): Promise<string> {
   const q = query.trim()
   if (!q || !hasPersian(q)) return q
+  // 1. Check cached or fast food dictionary
+  const cached = translateCache.get(`en:${q}`)
+  if (cached) return cached
+  const dictHit = quickDictTranslateFaToEn(q)
+  if (dictHit) return dictHit
+  // 2. Try Persian Wikipedia langlink (fast & exact for famous works/authors)
   try {
     const data = (await fetchJsonWithTimeout(
       `https://fa.wikipedia.org/w/api.php?action=query&generator=search&gsrsearch=${encodeURIComponent(q)}&gsrlimit=1&prop=langlinks&lllang=en&format=json&origin=*`,
       undefined,
-      4500
+      4000
     )) as { query?: { pages?: Record<string, { langlinks?: Array<{ '*': string }> }> } }
     const page = Object.values(data?.query?.pages || {})[0]
     const en = page?.langlinks?.[0]?.['*']
-    if (en) return en.replace(/\s*\([^)]*\)\s*$/, '').trim() || q
+    if (en) {
+      const clean = en.replace(/\s*\([^)]*\)\s*$/, '').trim()
+      if (clean) return clean
+    }
   } catch {
-    // Fall back to original query silently
+    // Fall through to Gemini translation
   }
-  return q
+  // 3. AI translation fallback for arbitrary Persian author/book/movie/series/anime/food queries
+  const [tr] = await translateTextsWithAi([q], 'en')
+  return tr && tr.trim() ? tr.trim() : q
 }
 
 function shuffle<T>(arr: T[]): T[] {
@@ -646,14 +750,65 @@ async function fetchJsonWithTimeout(url: string, init?: RequestInit, ms = 7500):
   }
 }
 
-async function discoverAnimeWeb(query: string, mode: string, mood: string): Promise<WebDiscoverItem[]> {
+async function discoverKitsuAnime(query: string, mode: string, offset = 0): Promise<WebDiscoverItem[]> {
+  const isSearch = mode === 'search' && query.trim().length > 0
+  const url = isSearch
+    ? `https://kitsu.io/api/edge/anime?filter[text]=${encodeURIComponent(query.trim())}&page[limit]=14&page[offset]=${offset}`
+    : `https://kitsu.io/api/edge/anime?sort=-averageRating&page[limit]=16&page[offset]=${offset || Math.floor(Math.random() * 80)}`
+  const data = (await fetchJsonWithTimeout(url, {
+    headers: { Accept: 'application/vnd.api+json' },
+  }, 7500)) as {
+    data?: Array<{
+      id?: string
+      attributes?: {
+        canonicalTitle?: string
+        titles?: { en?: string; en_jp?: string; ja_jp?: string }
+        averageRating?: string
+        episodeCount?: number
+        startDate?: string
+        synopsis?: string
+        posterImage?: { large?: string; medium?: string; original?: string }
+        slug?: string
+      }
+    }>
+  }
+  return (data?.data || [])
+    .map((row) => {
+      const a = row.attributes || {}
+      const title = a.titles?.en || a.canonicalTitle || a.titles?.en_jp || ''
+      const orig = a.titles?.en_jp || a.canonicalTitle || ''
+      const score = a.averageRating ? `${(Number(a.averageRating) / 10).toFixed(1)}/10 Kitsu` : ''
+      return {
+        title,
+        originalTitle: orig && orig !== title ? orig : '',
+        kind: 'anime' as const,
+        author: 'Kitsu',
+        year: String(a.startDate || '').slice(0, 4),
+        genre: 'انیمیشن',
+        rating: score,
+        pages: 0,
+        total: a.episodeCount && a.episodeCount > 0 ? a.episodeCount : 0,
+        blurb: stripHtml(a.synopsis, 280),
+        why: a.averageRating
+          ? `امتیاز ${Number(a.averageRating).toFixed(0)}٪ بین مخاطبان جهانی در Kitsu`
+          : 'یافت‌شده به‌صورت زنده از پایگاه دادهٔ Kitsu',
+        poster: a.posterImage?.large || a.posterImage?.medium || a.posterImage?.original || undefined,
+        url: a.slug ? `https://kitsu.io/anime/${a.slug}` : undefined,
+        source: 'Kitsu',
+      }
+    })
+    .filter((x) => x.title.length > 0)
+}
+
+async function discoverAnimeWeb(query: string, mode: string, mood: string, exclude: string[] = []): Promise<WebDiscoverItem[]> {
   const isSearch = mode === 'search' && query.trim().length > 0
   const animeGenre = isSearch ? '' : moodToAnimeGenre(mood)
-  const page = isSearch ? 1 : 1 + Math.floor(Math.random() * (animeGenre ? 3 : 5))
+  const limit = mode === 'surprise' ? 3 : 12
+  const page = isSearch ? 1 : 1 + Math.floor(Math.random() * (animeGenre ? 7 : 12))
   const gql = isSearch
     ? `query ($search: String) {
-        Page(page: 1, perPage: 8) {
-          media(type: ANIME, search: $search, sort: [SCORE_DESC, POPULARITY_DESC], isAdult: false) {
+        Page(page: 1, perPage: 20) {
+          media(type: ANIME, search: $search, sort: [SEARCH_MATCH, POPULARITY_DESC], isAdult: false) {
             id title { english romaji } averageScore episodes seasonYear genres description(asHtml: false)
             format coverImage { extraLarge large } siteUrl studios(isMain: true) { nodes { name } }
           }
@@ -661,16 +816,16 @@ async function discoverAnimeWeb(query: string, mode: string, mood: string): Prom
       }`
     : animeGenre
       ? `query ($page: Int, $genre: String) {
-          Page(page: $page, perPage: 16) {
-            media(type: ANIME, genre: $genre, averageScore_greater: 74, sort: [SCORE_DESC, POPULARITY_DESC], isAdult: false) {
+          Page(page: $page, perPage: 24) {
+            media(type: ANIME, genre: $genre, averageScore_greater: 70, sort: [POPULARITY_DESC, SCORE_DESC], isAdult: false) {
               id title { english romaji } averageScore episodes seasonYear genres description(asHtml: false)
               format coverImage { extraLarge large } siteUrl studios(isMain: true) { nodes { name } }
             }
           }
         }`
       : `query ($page: Int) {
-          Page(page: $page, perPage: 16) {
-            media(type: ANIME, averageScore_greater: 78, sort: [SCORE_DESC, POPULARITY_DESC], isAdult: false) {
+          Page(page: $page, perPage: 24) {
+            media(type: ANIME, averageScore_greater: 74, sort: [POPULARITY_DESC, SCORE_DESC], isAdult: false) {
               id title { english romaji } averageScore episodes seasonYear genres description(asHtml: false)
               format coverImage { extraLarge large } siteUrl studios(isMain: true) { nodes { name } }
             }
@@ -681,115 +836,159 @@ async function discoverAnimeWeb(query: string, mode: string, mood: string): Prom
     : animeGenre
       ? { page, genre: animeGenre }
       : { page }
-  const data = (await fetchJsonWithTimeout('https://graphql.anilist.co', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-    body: JSON.stringify({ query: gql, variables }),
-  })) as {
-    data?: {
-      Page?: {
-        media?: Array<{
-          title?: { english?: string; romaji?: string }
-          averageScore?: number
-          episodes?: number
-          seasonYear?: number
-          genres?: string[]
-          description?: string
-          coverImage?: { extraLarge?: string; large?: string }
-          siteUrl?: string
-          studios?: { nodes?: Array<{ name?: string }> }
-        }>
-      }
-    }
-  }
-  const rows = data?.data?.Page?.media || []
-  const pool = isSearch ? rows : shuffle(rows)
-  return pool.slice(0, mode === 'surprise' ? 2 : 5).map((m) => {
-    const t = m.title?.english || m.title?.romaji || ''
-    const orig = m.title?.romaji || ''
-    const score = m.averageScore ? (m.averageScore / 10).toFixed(1) + '/10 AniList' : ''
-    const gRaw = (m.genres || []).join(' ')
-    const genre = gRaw ? mapGenreFa(gRaw, 'انیمیشن') : 'انیمیشن'
-    return {
-      title: t,
-      originalTitle: orig && orig !== t ? orig : '',
-      kind: 'anime' as const,
-      author: m.studios?.nodes?.[0]?.name || '',
-      year: m.seasonYear ? String(m.seasonYear) : '',
-      genre,
-      rating: score,
-      pages: 0,
-      total: m.episodes && m.episodes > 0 ? m.episodes : 0,
-      blurb: stripHtml(m.description, 240),
-      why: m.averageScore
-        ? `امتیاز بالای ${m.averageScore}٪ بین کاربران جهانی در AniList`
-        : 'انتخاب‌شده به‌صورت زنده از پایگاه دادهٔ AniList',
-      poster: m.coverImage?.extraLarge || m.coverImage?.large || undefined,
-      url: m.siteUrl || undefined,
-      source: 'AniList',
-    }
-  }).filter((x) => x.title.length > 0)
-}
 
-async function discoverSeriesWeb(query: string, mode: string, mood: string): Promise<WebDiscoverItem[]> {
-  const isSearch = mode === 'search' && query.trim().length > 0
-  if (isSearch) {
-    const data = (await fetchJsonWithTimeout(
-      `https://api.tvmaze.com/search/shows?q=${encodeURIComponent(query.trim())}`
-    )) as Array<{
-      show?: {
-        name?: string
-        genres?: string[]
-        premiered?: string
-        rating?: { average?: number }
-        summary?: string
-        image?: { original?: string; medium?: string }
-        url?: string
-        network?: { name?: string }
+  const anilistTask = async (): Promise<WebDiscoverItem[]> => {
+    const data = (await fetchJsonWithTimeout('https://graphql.anilist.co', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+      body: JSON.stringify({ query: gql, variables }),
+    }, 8000)) as {
+      data?: {
+        Page?: {
+          media?: Array<{
+            title?: { english?: string; romaji?: string }
+            averageScore?: number
+            episodes?: number
+            seasonYear?: number
+            genres?: string[]
+            description?: string
+            coverImage?: { extraLarge?: string; large?: string }
+            siteUrl?: string
+            studios?: { nodes?: Array<{ name?: string }> }
+          }>
+        }
       }
-    }>
-    return (data || []).slice(0, 6).map((row) => {
-      const s = row.show || {}
+    }
+    const rows = data?.data?.Page?.media || []
+    return rows.map((m) => {
+      const t = m.title?.english || m.title?.romaji || ''
+      const orig = m.title?.romaji || ''
+      const score = m.averageScore ? (m.averageScore / 10).toFixed(1) + '/10 AniList' : ''
+      const gRaw = (m.genres || []).join(' ')
+      const genre = gRaw ? mapGenreFa(gRaw, 'انیمیشن') : 'انیمیشن'
       return {
-        title: String(s.name || ''),
-        originalTitle: '',
-        kind: 'series' as const,
-        author: s.network?.name || '',
-        year: String(s.premiered || '').slice(0, 4),
-        genre: mapGenreFa((s.genres || [])[0], 'درام'),
-        rating: s.rating?.average ? `${s.rating.average}/10 TVMaze` : '',
+        title: t,
+        originalTitle: orig && orig !== t ? orig : '',
+        kind: 'anime' as const,
+        author: m.studios?.nodes?.[0]?.name || '',
+        year: m.seasonYear ? String(m.seasonYear) : '',
+        genre,
+        rating: score,
         pages: 0,
-        total: 0,
-        blurb: stripHtml(s.summary, 240),
-        why: 'یافت‌شده به‌صورت زنده از پایگاه دادهٔ TVMaze',
-        poster: (s.image?.original || s.image?.medium || '').replace(/^http:\/\//, 'https://') || undefined,
-        url: s.url || undefined,
-        source: 'TVMaze',
+        total: m.episodes && m.episodes > 0 ? m.episodes : 0,
+        blurb: stripHtml(m.description, 280),
+        why: m.averageScore
+          ? `امتیاز بالای ${m.averageScore}٪ بین کاربران جهانی در AniList`
+          : 'انتخاب‌شده به‌صورت زنده از پایگاه دادهٔ AniList',
+        poster: m.coverImage?.extraLarge || m.coverImage?.large || undefined,
+        url: m.siteUrl || undefined,
+        source: 'AniList',
       }
     }).filter((x) => x.title.length > 0)
   }
 
-  const page = Math.floor(Math.random() * 6)
-  const data = (await fetchJsonWithTimeout(`https://api.tvmaze.com/shows?page=${page}`)) as Array<{
-    name?: string
-    genres?: string[]
-    premiered?: string
-    rating?: { average?: number }
-    summary?: string
-    image?: { original?: string; medium?: string }
-    url?: string
-    network?: { name?: string }
-  }>
-  const moodTerm = moodToEnglishTerm(mood).split(' ')[0]
-  let filtered = (data || []).filter((s) => (s.rating?.average || 0) >= 7.8 && s.image?.medium)
-  if (moodTerm) {
-    const byMood = filtered.filter((s) => (s.genres || []).some((g) => g.toLowerCase().includes(moodTerm)))
-    if (byMood.length >= 2) filtered = byMood
+  const [alRes, kiRes] = await Promise.allSettled([
+    anilistTask(),
+    discoverKitsuAnime(query, mode, isSearch && exclude.length > 0 ? Math.min(20, exclude.length) : 0),
+  ])
+  const merged = dedupeMediaResults([
+    ...(alRes.status === 'fulfilled' ? alRes.value : []),
+    ...(kiRes.status === 'fulfilled' ? kiRes.value : []),
+  ])
+  const fresh = filterExcludedItems(merged, exclude)
+  const pool = isSearch ? (fresh.length ? fresh : merged) : shuffle(fresh.length ? fresh : merged)
+  return pool.slice(0, limit)
+}
+
+async function discoverSeriesWeb(query: string, mode: string, mood: string, exclude: string[] = []): Promise<WebDiscoverItem[]> {
+  const isSearch = mode === 'search' && query.trim().length > 0
+  const limit = mode === 'surprise' ? 3 : 12
+
+  const cinemetaTask = async (): Promise<WebDiscoverItem[]> => {
+    const url = isSearch
+      ? `https://v3-cinemeta.strem.io/catalog/series/top/search=${encodeURIComponent(query.trim())}.json`
+      : (() => {
+          const g = moodToMovieGenre(mood)
+          return g
+            ? `https://cinemeta-catalogs.strem.io/top/catalog/series/top/genre=${encodeURIComponent(g)}.json`
+            : 'https://cinemeta-catalogs.strem.io/top/catalog/series/top.json'
+        })()
+    const data = (await fetchJsonWithTimeout(url, undefined, 7500)) as { metas?: CinemetaMovie[] }
+    let rows = (data?.metas || []).filter((m) => m.name && (m.id || m.imdb_id))
+    if (!isSearch) {
+      const rated = rows.filter((m) => parseFloat(m.imdbRating || '0') >= 7.3)
+      if (rated.length >= limit) rows = rated
+    }
+    return rows.slice(0, isSearch ? 16 : 60).map((m) => {
+      const mapped = mapCinemetaMovie(m, isSearch)
+      return {
+        ...mapped,
+        kind: 'series' as const,
+        why: isSearch
+          ? 'سریال یافت‌شده به‌صورت زنده از IMDb / Cinemeta'
+          : m.imdbRating
+            ? `سریال تحسین‌شده با امتیاز ${m.imdbRating} در IMDb`
+            : 'از برترین سریال‌های IMDb / Cinemeta',
+      }
+    })
   }
-  if (filtered.length < 3) filtered = (data || []).filter((s) => (s.rating?.average || 0) >= 7.0 && s.image?.medium)
-  return shuffle(filtered)
-    .slice(0, mode === 'surprise' ? 2 : 5)
-    .map((s) => ({
+
+  const tvmazeTask = async (): Promise<WebDiscoverItem[]> => {
+    if (isSearch) {
+      const data = (await fetchJsonWithTimeout(
+        `https://api.tvmaze.com/search/shows?q=${encodeURIComponent(query.trim())}`
+      )) as Array<{
+        show?: {
+          name?: string
+          genres?: string[]
+          premiered?: string
+          rating?: { average?: number }
+          summary?: string
+          image?: { original?: string; medium?: string }
+          url?: string
+          network?: { name?: string }
+        }
+      }>
+      return (data || []).slice(0, 12).map((row) => {
+        const s = row.show || {}
+        return {
+          title: String(s.name || ''),
+          originalTitle: '',
+          kind: 'series' as const,
+          author: s.network?.name || '',
+          year: String(s.premiered || '').slice(0, 4),
+          genre: mapGenreFa((s.genres || [])[0], 'درام'),
+          rating: s.rating?.average ? `${s.rating.average}/10 TVMaze` : '',
+          pages: 0,
+          total: 0,
+          blurb: stripHtml(s.summary, 280),
+          why: 'یافت‌شده به‌صورت زنده از پایگاه دادهٔ TVMaze',
+          poster: (s.image?.original || s.image?.medium || '').replace(/^http:\/\//, 'https://') || undefined,
+          url: s.url || undefined,
+          source: 'TVMaze',
+        }
+      }).filter((x) => x.title.length > 0)
+    }
+
+    const page = Math.floor(Math.random() * 35)
+    const data = (await fetchJsonWithTimeout(`https://api.tvmaze.com/shows?page=${page}`)) as Array<{
+      name?: string
+      genres?: string[]
+      premiered?: string
+      rating?: { average?: number }
+      summary?: string
+      image?: { original?: string; medium?: string }
+      url?: string
+      network?: { name?: string }
+    }>
+    const moodTerm = moodToEnglishTerm(mood).split(' ')[0]
+    let filtered = (data || []).filter((s) => (s.rating?.average || 0) >= 7.2 && s.image?.medium)
+    if (moodTerm) {
+      const byMood = filtered.filter((s) => (s.genres || []).some((g) => g.toLowerCase().includes(moodTerm)))
+      if (byMood.length >= 3) filtered = byMood
+    }
+    if (filtered.length < 4) filtered = (data || []).filter((s) => (s.rating?.average || 0) >= 6.4 && s.image?.medium)
+    return shuffle(filtered).slice(0, 14).map((s) => ({
       title: String(s.name || ''),
       originalTitle: '',
       kind: 'series' as const,
@@ -799,13 +998,22 @@ async function discoverSeriesWeb(query: string, mode: string, mood: string): Pro
       rating: s.rating?.average ? `${s.rating.average}/10 TVMaze` : '',
       pages: 0,
       total: 0,
-      blurb: stripHtml(s.summary, 240),
+      blurb: stripHtml(s.summary, 280),
       why: s.rating?.average ? `سریال تحسین‌شده با امتیاز ${s.rating.average} در TVMaze` : 'پیشنهاد زنده از TVMaze',
       poster: (s.image?.original || s.image?.medium || '').replace(/^http:\/\//, 'https://') || undefined,
       url: s.url || undefined,
       source: 'TVMaze',
-    }))
-    .filter((x) => x.title.length > 0)
+    })).filter((x) => x.title.length > 0)
+  }
+
+  const [cmRes, tvRes] = await Promise.allSettled([cinemetaTask(), tvmazeTask()])
+  const merged = dedupeMediaResults([
+    ...(cmRes.status === 'fulfilled' ? cmRes.value : []),
+    ...(tvRes.status === 'fulfilled' ? tvRes.value : []),
+  ])
+  const fresh = filterExcludedItems(merged, exclude)
+  const pool = isSearch ? (fresh.length ? fresh : merged) : shuffle(fresh.length ? fresh : merged)
+  return pool.slice(0, limit)
 }
 
 type CinemetaMovie = {
@@ -854,18 +1062,28 @@ function mapCinemetaMovie(m: CinemetaMovie, isSearch: boolean): WebDiscoverItem 
   }
 }
 
-async function discoverMoviesWeb(query: string, mode: string, mood: string): Promise<WebDiscoverItem[]> {
+async function discoverMoviesWeb(query: string, mode: string, mood: string, exclude: string[] = []): Promise<WebDiscoverItem[]> {
   const isSearch = mode === 'search' && query.trim().length > 0
-  const limit = mode === 'surprise' ? 2 : 5
+  const limit = mode === 'surprise' ? 3 : 12
   try {
     if (isSearch) {
       const data = (await fetchJsonWithTimeout(
         `https://v3-cinemeta.strem.io/catalog/movie/top/search=${encodeURIComponent(query.trim())}.json`
       )) as { metas?: CinemetaMovie[] }
-      const hits = (data?.metas || []).filter((m) => m.name && (m.id || m.imdb_id)).slice(0, 6)
-      if (hits.length) {
-        const enriched = await Promise.all(
-          hits.slice(0, 5).map(async (h) => {
+      const rawHits = (data?.metas || []).filter((m) => m.name && (m.id || m.imdb_id))
+      const mappedBasic = rawHits.map((m) => mapCinemetaMovie(m, true))
+      const freshHits = filterExcludedItems(mappedBasic, exclude)
+      const pickList = (freshHits.length ? freshHits : mappedBasic).slice(0, limit)
+      const pickIds = new Set(pickList.map((p) => p.url || p.title))
+      const enriched = await Promise.all(
+        rawHits
+          .filter((h) => {
+            const id = h.imdb_id || h.id || ''
+            const url = /^tt\d+$/.test(id) ? `https://www.imdb.com/title/${id}/` : String(h.name || '')
+            return pickIds.has(url) || pickIds.has(String(h.name || ''))
+          })
+          .slice(0, 8)
+          .map(async (h) => {
             const id = h.imdb_id || h.id || ''
             if (!/^tt\d+$/.test(id)) return h
             try {
@@ -879,8 +1097,10 @@ async function discoverMoviesWeb(query: string, mode: string, mood: string): Pro
               return h
             }
           })
-        )
-        return enriched.map((m) => mapCinemetaMovie(m, true)).filter((x) => x.title.length > 0)
+      )
+      if (enriched.length) {
+        const resMap = enriched.map((m) => mapCinemetaMovie(m, true)).filter((x) => x.title.length > 0)
+        return dedupeMediaResults([...resMap, ...pickList]).slice(0, limit)
       }
     } else {
       const genre = moodToMovieGenre(mood)
@@ -889,10 +1109,12 @@ async function discoverMoviesWeb(query: string, mode: string, mood: string): Pro
         : 'https://cinemeta-catalogs.strem.io/top/catalog/movie/top.json'
       const data = (await fetchJsonWithTimeout(url)) as { metas?: CinemetaMovie[] }
       let rows = (data?.metas || []).filter((m) => m.name && (m.id || m.imdb_id))
-      const rated = rows.filter((m) => parseFloat(m.imdbRating || '0') >= 7.2)
+      const rated = rows.filter((m) => parseFloat(m.imdbRating || '0') >= 7.0)
       if (rated.length >= limit) rows = rated
       if (rows.length) {
-        return shuffle(rows).slice(0, limit).map((m) => mapCinemetaMovie(m, false))
+        const mapped = rows.map((m) => mapCinemetaMovie(m, false))
+        const fresh = filterExcludedItems(mapped, exclude)
+        return shuffle(fresh.length ? fresh : mapped).slice(0, limit)
       }
     }
   } catch {
@@ -942,11 +1164,13 @@ async function discoverMoviesWeb(query: string, mode: string, mood: string): Pro
     })
 }
 
-async function discoverBooksWeb(query: string, mode: string, mood: string): Promise<WebDiscoverItem[]> {
+async function discoverBooksWeb(query: string, mode: string, mood: string, exclude: string[] = []): Promise<WebDiscoverItem[]> {
   const isSearch = mode === 'search' && query.trim().length > 0
+  const limit = mode === 'surprise' ? 3 : 12
   if (isSearch) {
+    const offset = exclude.length >= 6 ? Math.min(40, exclude.length) : 0
     const data = (await fetchJsonWithTimeout(
-      `https://openlibrary.org/search.json?q=${encodeURIComponent(query.trim())}&limit=12&fields=key,title,author_name,first_publish_year,number_of_pages_median,cover_i,subject,ratings_average`
+      `https://openlibrary.org/search.json?q=${encodeURIComponent(query.trim())}&limit=24&offset=${offset}&fields=key,title,author_name,first_publish_year,number_of_pages_median,cover_i,subject,ratings_average`
     )) as {
       docs?: Array<{
         key?: string
@@ -959,7 +1183,7 @@ async function discoverBooksWeb(query: string, mode: string, mood: string): Prom
         ratings_average?: number
       }>
     }
-    return (data?.docs || []).slice(0, 6).map((d) => ({
+    const mapped = (data?.docs || []).map((d) => ({
       title: String(d.title || ''),
       originalTitle: '',
       kind: 'book' as const,
@@ -975,12 +1199,14 @@ async function discoverBooksWeb(query: string, mode: string, mood: string): Prom
       url: d.key ? `https://openlibrary.org${d.key}` : undefined,
       source: 'Open Library',
     })).filter((x) => x.title.length > 0)
+    const fresh = filterExcludedItems(mapped, exclude)
+    return (fresh.length ? fresh : mapped).slice(0, limit)
   }
 
   const subject = moodToSubject(mood)
   const fetchSubject = async (offset: number) => {
     const data = (await fetchJsonWithTimeout(
-      `https://openlibrary.org/subjects/${encodeURIComponent(subject)}.json?limit=18&offset=${offset}`
+      `https://openlibrary.org/subjects/${encodeURIComponent(subject)}.json?limit=30&offset=${offset}`
     )) as {
       works?: Array<{
         key?: string
@@ -994,12 +1220,12 @@ async function discoverBooksWeb(query: string, mode: string, mood: string): Prom
     return (data?.works || []).filter((w) => w.title)
   }
 
-  let works = await fetchSubject(Math.floor(Math.random() * 40))
+  let works = await fetchSubject(Math.floor(Math.random() * 140))
   const withCovers = works.filter((w) => w.cover_id)
-  if (withCovers.length >= 2) works = withCovers
+  if (withCovers.length >= 4) works = withCovers
   if (!works.length) works = await fetchSubject(0)
 
-  return shuffle(works).slice(0, mode === 'surprise' ? 2 : 5).map((w) => ({
+  const mapped = works.map((w) => ({
     title: String(w.title || ''),
     originalTitle: '',
     kind: 'book' as const,
@@ -1010,11 +1236,13 @@ async function discoverBooksWeb(query: string, mode: string, mood: string): Prom
     pages: 0,
     total: 0,
     blurb: w.subject?.length ? `محبوب در موضوع: ${w.subject.slice(0, 3).join(' · ')}` : `از مجموعهٔ برگزیدهٔ ${subject.replace('_', ' ')}`,
-    why: 'پیشنهاد شانسی زنده از آرشیو جهانی Open Library',
+    why: 'پیشنهاد زنده از آرشیو جهانی Open Library',
     poster: w.cover_id ? `https://covers.openlibrary.org/b/id/${w.cover_id}-L.jpg` : undefined,
     url: w.key ? `https://openlibrary.org${w.key}` : undefined,
     source: 'Open Library',
   }))
+  const fresh = filterExcludedItems(mapped, exclude)
+  return shuffle(fresh.length ? fresh : mapped).slice(0, limit)
 }
 
 app.post('/api/discover/web', async (req, res) => {
@@ -1028,6 +1256,11 @@ app.post('/api/discover/web', async (req, res) => {
   const persianOnly = Boolean(req.body?.persianOnly)
   const sourcePrefRaw = sanitizeText(req.body?.sourcePref, 20)
   const sourcePref = ['fa', 'global', 'all'].includes(sourcePrefRaw) ? sourcePrefRaw : 'all'
+  const excludeTitles: string[] = Array.isArray(req.body?.excludeTitles)
+    ? req.body.excludeTitles.slice(0, 80).map((t: unknown) => sanitizeText(t, 160)).filter(Boolean)
+    : []
+  const autoTranslate = req.body?.autoTranslate !== false
+  const targetLimit = mode === 'surprise' ? 3 : 12
 
   try {
     const isFaQuery = hasPersian(rawQuery)
@@ -1122,16 +1355,24 @@ app.post('/api/discover/web', async (req, res) => {
       const mq =
         rawQuery.trim() ||
         (kind === 'series' ? 'سریال ایرانی برتر' : kind === 'anime' ? 'انیمیشن محبوب' : 'فیلم برگزیده اسکار')
-      const hits = await searchPersianWikipediaMovies(mq, 6)
+      const hits = await searchPersianWikipediaMovies(mq, 8)
+      const qClean = rawQuery.trim()
+      const cleanHits = hits.filter((h) => {
+        const t = h.title.trim()
+        if (/^(فهرست|فیلم‌شناسی|ترانه‌شناسی|جوایز|بازیگران|موسیقی|شخصیت‌های)\s/.test(t)) return false
+        if (qClean && /\([^)]+\)/.test(t) && t.includes(`(${qClean})`)) return false
+        return true
+      })
+      const baseHits = cleanHits.length ? cleanHits : hits
       const filtered =
         kind === 'series'
-          ? hits.filter((h) => h.kind === 'series' || /سریال/.test(h.desc || ''))
+          ? baseHits.filter((h) => h.kind === 'series' || /سریال/.test(h.desc || ''))
           : kind === 'movie'
-            ? hits.filter((h) => h.kind !== 'series')
+            ? baseHits.filter((h) => h.kind !== 'series')
             : kind === 'anime'
-              ? hits.filter((h) => h.genre === 'انیمیشن' || /انیمیشن|انیمه/.test(h.desc || ''))
-              : hits
-      const list = (filtered.length ? filtered : hits).map((it) => ({
+              ? baseHits.filter((h) => h.genre === 'انیمیشن' || /انیمیشن|انیمه/.test(h.desc || ''))
+              : baseHits
+      const list = (filtered.length ? filtered : baseHits).map((it) => ({
         title: it.title,
         originalTitle: it.originalTitle || '',
         kind: (it.genre === 'انیمیشن' ? 'anime' : it.kind === 'series' ? 'series' : 'movie') as WebDiscoverItem['kind'],
@@ -1153,12 +1394,14 @@ app.post('/api/discover/web', async (req, res) => {
 
     if (kind === 'book') {
       if (sourcePref === 'fa' || persianOnly) {
-        items = await loadPersianBooks()
+        const faList = await loadPersianBooks()
+        const freshFa = filterExcludedItems(faList, excludeTitles)
+        items = (freshFa.length ? freshFa : faList).slice(0, targetLimit)
       } else {
-        const globalItems = await discoverBooksWeb(query, mode, mood)
+        const globalItems = await discoverBooksWeb(query, mode, mood, excludeTitles)
         if (mode === 'search' && isFaQuery) {
           const faItems = await loadPersianBooks()
-          items = dedupeMediaResults([...faItems, ...globalItems]).slice(0, 6)
+          items = filterExcludedItems(dedupeMediaResults([...faItems, ...globalItems]), excludeTitles).slice(0, targetLimit)
         } else {
           items = globalItems
         }
@@ -1166,60 +1409,88 @@ app.post('/api/discover/web', async (req, res) => {
     } else if (sourcePref === 'fa') {
       const faItems = await loadPersianMovies().catch(() => [])
       items = faItems
-      if (mode === 'search' && faItems.length < 3 && query) {
+      if (mode === 'search' && faItems.length < 6 && query) {
         const extra =
           kind === 'anime'
-            ? await discoverAnimeWeb(query, mode, mood).catch(() => [])
+            ? await discoverAnimeWeb(query, mode, mood, excludeTitles).catch(() => [])
             : kind === 'series'
-              ? await discoverSeriesWeb(query, mode, mood).catch(() => [])
-              : await discoverMoviesWeb(query, mode, mood).catch(() => [])
-        items = dedupeMediaResults([...faItems, ...extra]).slice(0, 6)
+              ? await discoverSeriesWeb(query, mode, mood, excludeTitles).catch(() => [])
+              : await discoverMoviesWeb(query, mode, mood, excludeTitles).catch(() => [])
+        items = dedupeMediaResults([...faItems, ...extra]).slice(0, targetLimit)
       }
     } else if (kind === 'anime') {
       const [faRes, glRes] = await Promise.allSettled([
         mode === 'search' && isFaQuery ? loadPersianMovies() : Promise.resolve([]),
-        discoverAnimeWeb(query, mode, mood),
+        discoverAnimeWeb(query, mode, mood, excludeTitles),
       ])
-      items = dedupeMediaResults([
+      const merged = dedupeMediaResults([
         ...(faRes.status === 'fulfilled' ? faRes.value : []),
         ...(glRes.status === 'fulfilled' ? glRes.value : []),
-      ]).slice(0, 6)
+      ])
+      const fresh = filterExcludedItems(merged, excludeTitles)
+      items = (fresh.length ? fresh : merged).slice(0, targetLimit)
     } else if (kind === 'series') {
       const [faRes, glRes] = await Promise.allSettled([
         mode === 'search' && isFaQuery ? loadPersianMovies() : Promise.resolve([]),
-        discoverSeriesWeb(query, mode, mood),
+        discoverSeriesWeb(query, mode, mood, excludeTitles),
       ])
-      items = dedupeMediaResults([
+      const merged = dedupeMediaResults([
         ...(faRes.status === 'fulfilled' ? faRes.value : []),
         ...(glRes.status === 'fulfilled' ? glRes.value : []),
-      ]).slice(0, 6)
+      ])
+      const fresh = filterExcludedItems(merged, excludeTitles)
+      items = (fresh.length ? fresh : merged).slice(0, targetLimit)
     } else if (kind === 'movie') {
       const [faRes, glRes] = await Promise.allSettled([
         mode === 'search' && isFaQuery ? loadPersianMovies() : Promise.resolve([]),
-        discoverMoviesWeb(query, mode, mood),
+        discoverMoviesWeb(query, mode, mood, excludeTitles),
       ])
-      items = dedupeMediaResults([
+      const merged = dedupeMediaResults([
         ...(faRes.status === 'fulfilled' ? faRes.value : []),
         ...(glRes.status === 'fulfilled' ? glRes.value : []),
-      ]).slice(0, 6)
+      ])
+      const fresh = filterExcludedItems(merged, excludeTitles)
+      items = (fresh.length ? fresh : merged).slice(0, targetLimit)
     } else {
       const results = await Promise.allSettled([
         ...(mode === 'search' && isFaQuery ? [loadPersianMovies()] : []),
-        discoverMoviesWeb(query, mode, mood),
-        discoverSeriesWeb(query, mode, mood),
-        discoverAnimeWeb(query, mode, mood),
+        discoverMoviesWeb(query, mode, mood, excludeTitles),
+        discoverSeriesWeb(query, mode, mood, excludeTitles),
+        discoverAnimeWeb(query, mode, mood, excludeTitles),
       ])
       const merged: WebDiscoverItem[] = []
       for (const r of results) {
         if (r.status === 'fulfilled') merged.push(...r.value)
       }
       const deduped = dedupeMediaResults(merged)
-      items = mode === 'surprise' ? shuffle(deduped).slice(0, 3) : mode === 'search' ? deduped.slice(0, 6) : shuffle(deduped).slice(0, 6)
+      const fresh = filterExcludedItems(deduped, excludeTitles)
+      const pool = fresh.length ? fresh : deduped
+      items = mode === 'surprise' ? shuffle(pool).slice(0, 3) : mode === 'search' ? pool.slice(0, targetLimit) : shuffle(pool).slice(0, targetLimit)
     }
 
     if (!items.length) {
       res.status(404).json({ error: 'نتیجه‌ای از جست‌وجوی اینترنتی پیدا نشد. عبارت یا دسته‌بندی دیگری را امتحان کن.' })
       return
+    }
+
+    // Auto-translate English blurbs (and English titles while keeping originalTitle) into smooth Persian!
+    if (autoTranslate && getAiClient()) {
+      const enIdx: number[] = []
+      const toTrans: string[] = []
+      items.forEach((it, idx) => {
+        if (isMostlyEnglish(it.blurb || '')) {
+          enIdx.push(idx)
+          toTrans.push((it.blurb || '').slice(0, 260))
+        }
+      })
+      if (toTrans.length) {
+        const translated = await translateTextsWithAi(toTrans, 'fa')
+        enIdx.forEach((origIdx, j) => {
+          if (translated[j] && translated[j] !== toTrans[j]) {
+            items[origIdx] = { ...items[origIdx], blurb: translated[j] }
+          }
+        })
+      }
     }
 
     const sources: Array<{ url: string; title: string }> = []
@@ -1231,10 +1502,314 @@ app.post('/api/discover/web', async (req, res) => {
       }
     }
 
-    res.json({ items, rawText: '', sources: sources.slice(0, 6), engine: sourcePref === 'fa' ? 'fa' : 'web' })
+    res.json({
+      items,
+      translatedQuery: isFaQuery && query !== rawQuery ? query : undefined,
+      rawText: '',
+      sources: sources.slice(0, 8),
+      engine: sourcePref === 'fa' ? 'fa' : 'web',
+    })
   } catch (err) {
     console.error('[Web Discover error]', err)
     res.status(502).json({ error: 'اتصال به سرویس‌های جست‌وجوی اینترنتی برقرار نشد. دوباره تلاش کن.' })
+  }
+})
+
+// ==================== DIET & RECIPES DISCOVERY (AI + TheMealDB) ====================
+const DIET_AREA_MAP: Record<string, string> = {
+  italy: 'Italian',
+  japan: 'Japanese',
+  mediterranean: 'Greek',
+  mexiko: 'Mexican',
+  persia: 'Turkish',
+  france: 'French',
+  india: 'Indian',
+  korea: 'Korean',
+  thailand: 'Thai',
+  turkey: 'Turkish',
+  spain: 'Spanish',
+  china: 'Chinese',
+  lebanon: 'Lebanese',
+  usa: 'American',
+}
+
+function guessGroceryCategory(ing: string): 'خواربار' | 'پروتئین' | 'میوه و سبزیجات' | 'لبنیات' {
+  const s = ing.toLowerCase()
+  if (/chicken|beef|lamb|pork|salmon|tuna|shrimp|prawn|fish|turkey|egg|tofu|duck|steak|meat|مرغ|گوشت|ماهی|میگو|تخم|توفو|بوقلمون/.test(s)) {
+    return 'پروتئین'
+  }
+  if (/milk|cheese|cream|yogurt|butter|feta|parmesan|mozzarella|ricotta|paneer|شیر|پنیر|خامه|ماست|کره/.test(s)) {
+    return 'لبنیات'
+  }
+  if (/tomato|onion|garlic|lemon|lime|avocado|pepper|carrot|potato|spinach|lettuce|cucumber|mushroom|zucchini|broccoli|ginger|herb|basil|parsley|cilantro|گوجه|پیاز|سیر|لیمو|آووکادو|فلفل|هویج|سیب|اسفناج|کاهو|خیار|قارچ|کدو|کلم|زنجبیل|سبزی|ریحان|جعفری|گشنیز/.test(s)) {
+    return 'میوه و سبزیجات'
+  }
+  return 'خواربار'
+}
+
+app.post('/api/diet/discover', async (req, res) => {
+  const rawQuery = sanitizeText(req.body?.query, 200)
+  const country = sanitizeText(req.body?.country, 40)
+  const diet = sanitizeText(req.body?.diet, 40)
+  const mode = req.body?.mode === 'ai' ? 'ai' : req.body?.mode === 'surprise' ? 'surprise' : 'web'
+  const excludeTitles: string[] = Array.isArray(req.body?.excludeTitles)
+    ? req.body.excludeTitles.slice(0, 60).map((t: unknown) => sanitizeText(t, 140)).filter(Boolean)
+    : []
+
+  const ai = getAiClient()
+
+  // AI mode: structured Persian recipes with exact categorized ingredients
+  if (mode === 'ai') {
+    if (!ai) {
+      res.status(503).json({
+        error: 'کلید هوش مصنوعی (GEMINI_API_KEY) تنظیم نشده است. از جست‌وجوی اینترنتی استفاده کنید.',
+        code: 'MISSING_KEY',
+      })
+      return
+    }
+    const excludeLine = excludeTitles.length ? `\nاین غذاها را تکرار نکن: ${excludeTitles.slice(0, 20).join('، ')}.` : ''
+    const prompt = `۶ دستور غذای واقعی، خوشمزه و دقیق از سراسر جهان پیشنهاد بده:
+- درخواست / موضوع: ${rawQuery || 'تنوع غذایی جذاب بین‌المللی'}
+- کشور/منطقه: ${country && country !== 'all' ? country : 'متنوع از کشورهای مختلف'}
+- نوع رژیم: ${diet && diet !== 'all' ? diet : 'ترکیبی از رژیمی، پروتئین بالا، گیاهی و سنتی'}
+${excludeLine}
+
+پاسخ را حتماً به‌صورت JSON معتبر به زبان فارسی و با این ساختار دقیق برگردان:
+{
+  "recipes": [
+    {
+      "id": "ai-unique-id",
+      "title": "نام فارسی غذا",
+      "originalTitle": "نام انگلیسی یا بومی غذا",
+      "country": "italy | japan | mediterranean | mexiko | persia | france | india | korea | thailand | turkey | spain | china | lebanon | usa | vegan",
+      "countryName": "نام کشور به فارسی",
+      "diet": "keto | vegan | highprotein | lowcarb | traditional",
+      "dietName": "برچسب رژیم به فارسی",
+      "prepTime": 25,
+      "cals": 420,
+      "protein": 30,
+      "emoji": "یک ایموجی مناسب",
+      "desc": "توضیح کوتاه اشتهاآور (۱ تا ۲ جمله)",
+      "ingredients": [
+        { "name": "نام دقیق ماده اولیه", "amount": "مقدار دقیق (مثلاً ۲۰۰ گرم یا ۲ قاشق غذاخوری)", "category": "خواربار | پروتئین | میوه و سبزیجات | لبنیات" }
+      ],
+      "recipe": ["مرحله اول", "مرحله دوم", "مرحله سوم"]
+    }
+  ]
+}`
+    try {
+      const interaction = await ai.interactions.create({
+        model: 'gemini-helium',
+        input: prompt,
+        system_instruction: 'تو سرآشپز بین‌المللی و متخصص تغذیه هستی. همیشه مقادیر دقیق و واقعی برای لیست خرید ارائه کن.',
+        tools: [{ type: 'google_search' }],
+        generation_config: { thinking_level: 'low' },
+        store: false,
+      })
+      const parsed = extractJsonObject(interaction.output_text || '')
+      const rawRecipes = Array.isArray(parsed?.recipes) ? parsed.recipes : []
+      const recipes = rawRecipes.map((r: Record<string, unknown>, i: number) => ({
+        id: String(r.id || `ai-${Date.now()}-${i}`),
+        title: String(r.title || '').trim(),
+        originalTitle: String(r.originalTitle || '').trim(),
+        country: String(r.country || 'vegan'),
+        countryName: String(r.countryName || 'بین‌المللی'),
+        diet: String(r.diet || 'traditional'),
+        dietName: String(r.dietName || 'بین‌المللی'),
+        prepTime: Number(r.prepTime) || 30,
+        cals: Number(r.cals) || 400,
+        protein: Number(r.protein) || 20,
+        emoji: String(r.emoji || '🍽️'),
+        desc: String(r.desc || '').trim(),
+        source: 'هوش مصنوعی',
+        ingredients: (Array.isArray(r.ingredients) ? r.ingredients : [])
+          .map((ing: Record<string, unknown>) => ({
+            name: String(ing.name || '').trim(),
+            amount: String(ing.amount || 'به میزان لازم').trim(),
+            category: ['خواربار', 'پروتئین', 'میوه و سبزیجات', 'لبنیات'].includes(String(ing.category))
+              ? String(ing.category)
+              : guessGroceryCategory(String(ing.name || '')),
+          }))
+          .filter((x) => x.name),
+        recipe: (Array.isArray(r.recipe) ? r.recipe : []).map((s) => String(s || '').trim()).filter(Boolean),
+      })).filter((r) => r.title && r.ingredients.length)
+      res.json({ recipes, sources: extractCitations(interaction) })
+      return
+    } catch (err) {
+      const mapped = mapAiError(err)
+      console.error('[Diet AI error]', mapped.status, err)
+      res.status(mapped.status).json({ error: mapped.message })
+      return
+    }
+  }
+
+  // Live internet mode via TheMealDB + automatic Persian translation
+  try {
+    const enQuery = rawQuery ? await resolveSearchQuery(rawQuery) : ''
+    let rawMeals: Array<Record<string, string | null>> = []
+
+    if (mode === 'surprise') {
+      const picks = await Promise.allSettled(
+        Array.from({ length: 6 }, () => fetchJsonWithTimeout('https://www.themealdb.com/api/json/v1/1/random.php', undefined, 5500))
+      )
+      for (const p of picks) {
+        if (p.status === 'fulfilled') {
+          const m = (p.value as { meals?: Array<Record<string, string | null>> })?.meals?.[0]
+          if (m) rawMeals.push(m)
+        }
+      }
+    } else if (enQuery) {
+      const MEALDB_CATS = ['pasta', 'chicken', 'beef', 'seafood', 'dessert', 'vegetarian', 'vegan', 'breakfast', 'lamb', 'side', 'starter']
+      const lowEn = enQuery.trim().toLowerCase()
+      const catMatch = MEALDB_CATS.find((c) => lowEn === c || lowEn.includes(c))
+      const [searchRes, catRes] = await Promise.allSettled([
+        fetchJsonWithTimeout(
+          `https://www.themealdb.com/api/json/v1/1/search.php?s=${encodeURIComponent(enQuery)}`,
+          undefined,
+          6500
+        ) as Promise<{ meals?: Array<Record<string, string | null>> }>,
+        catMatch
+          ? (fetchJsonWithTimeout(
+              `https://www.themealdb.com/api/json/v1/1/filter.php?c=${encodeURIComponent(catMatch[0].toUpperCase() + catMatch.slice(1))}`,
+              undefined,
+              6500
+            ) as Promise<{ meals?: Array<{ idMeal: string }> }>)
+          : Promise.resolve({ meals: [] as Array<{ idMeal: string }> }),
+      ])
+      const found = searchRes.status === 'fulfilled' ? searchRes.value?.meals || [] : []
+      rawMeals = [...found]
+      const seenIds = new Set(rawMeals.map((m) => m.idMeal).filter(Boolean))
+      const extraIds = (catRes.status === 'fulfilled' ? catRes.value?.meals || [] : [])
+        .map((x) => x.idMeal)
+        .filter((id) => id && !seenIds.has(id))
+      if (rawMeals.length < 6 && extraIds.length) {
+        const need = Math.min(8, 8 - rawMeals.length)
+        const details = await Promise.allSettled(
+          shuffle(extraIds)
+            .slice(0, need)
+            .map((id) => fetchJsonWithTimeout(`https://www.themealdb.com/api/json/v1/1/lookup.php?i=${id}`, undefined, 5500))
+        )
+        for (const det of details) {
+          if (det.status === 'fulfilled') {
+            const m = (det.value as { meals?: Array<Record<string, string | null>> })?.meals?.[0]
+            if (m && (!m.idMeal || !seenIds.has(m.idMeal))) {
+              if (m.idMeal) seenIds.add(m.idMeal)
+              rawMeals.push(m)
+            }
+          }
+        }
+      }
+    } else if (country && country !== 'all' && DIET_AREA_MAP[country]) {
+      const list = (await fetchJsonWithTimeout(
+        `https://www.themealdb.com/api/json/v1/1/filter.php?a=${encodeURIComponent(DIET_AREA_MAP[country])}`,
+        undefined,
+        6500
+      )) as { meals?: Array<{ idMeal: string }> }
+      const ids = shuffle(list?.meals || []).slice(0, 8).map((x) => x.idMeal)
+      const details = await Promise.allSettled(
+        ids.map((id) => fetchJsonWithTimeout(`https://www.themealdb.com/api/json/v1/1/lookup.php?i=${id}`, undefined, 5500))
+      )
+      for (const det of details) {
+        if (det.status === 'fulfilled') {
+          const m = (det.value as { meals?: Array<Record<string, string | null>> })?.meals?.[0]
+          if (m) rawMeals.push(m)
+        }
+      }
+    } else {
+      const term = diet === 'vegan' ? 'Vegetarian' : diet === 'keto' || diet === 'highprotein' ? 'Chicken' : 'Seafood'
+      const list = (await fetchJsonWithTimeout(
+        `https://www.themealdb.com/api/json/v1/1/filter.php?c=${encodeURIComponent(term)}`,
+        undefined,
+        6500
+      )) as { meals?: Array<{ idMeal: string }> }
+      const ids = shuffle(list?.meals || []).slice(0, 8).map((x) => x.idMeal)
+      const details = await Promise.allSettled(
+        ids.map((id) => fetchJsonWithTimeout(`https://www.themealdb.com/api/json/v1/1/lookup.php?i=${id}`, undefined, 5500))
+      )
+      for (const det of details) {
+        if (det.status === 'fulfilled') {
+          const m = (det.value as { meals?: Array<Record<string, string | null>> })?.meals?.[0]
+          if (m) rawMeals.push(m)
+        }
+      }
+    }
+
+    const mapped = rawMeals.map((m) => {
+      const ingredients: Array<{ name: string; amount: string; category: 'خواربار' | 'پروتئین' | 'میوه و سبزیجات' | 'لبنیات' }> = []
+      for (let i = 1; i <= 20; i++) {
+        const name = (m[`strIngredient${i}`] || '').trim()
+        const amount = (m[`strMeasure${i}`] || '').trim()
+        if (name) {
+          ingredients.push({
+            name,
+            amount: amount || 'به میزان لازم',
+            category: guessGroceryCategory(name),
+          })
+        }
+      }
+      const steps = String(m.strInstructions || '')
+        .split(/\r?\n+/)
+        .map((s) => s.trim())
+        .filter((s) => s.length > 8)
+        .slice(0, 8)
+      const catLow = String(m.strCategory || '').toLowerCase()
+      const inferredDiet =
+        catLow.includes('vegan') || catLow.includes('vegetarian')
+          ? 'vegan'
+          : catLow.includes('seafood') || catLow.includes('chicken') || catLow.includes('beef')
+            ? 'highprotein'
+            : 'traditional'
+      return {
+        id: 'mealdb-' + (m.idMeal || Math.random().toString(36).slice(2)),
+        title: String(m.strMeal || '').trim(),
+        originalTitle: String(m.strMeal || '').trim(),
+        country: (country && country !== 'all' ? country : 'vegan'),
+        countryName: String(m.strArea || 'بین‌المللی'),
+        diet: inferredDiet,
+        dietName: String(m.strCategory || 'بین‌المللی'),
+        prepTime: 30,
+        cals: 420,
+        protein: inferredDiet === 'highprotein' ? 32 : 14,
+        emoji: catLow.includes('dessert') ? '🍰' : catLow.includes('seafood') ? '🐟' : catLow.includes('vegetarian') ? '🥗' : catLow.includes('pasta') ? '🍝' : '🍲',
+        desc: steps[0]?.slice(0, 180) || `${m.strArea || ''} · ${m.strCategory || ''}`,
+        image: m.strMealThumb || undefined,
+        url: m.strSource || m.strYoutube || undefined,
+        source: 'TheMealDB زنده',
+        ingredients,
+        recipe: steps,
+      }
+    }).filter((r) => r.title && r.ingredients.length)
+
+    const fresh = filterExcludedItems(mapped, excludeTitles).slice(0, 6)
+    // Auto-translate titles, short descriptions, and unique ingredients in ONE fast Gemini call
+    if (ai && fresh.length) {
+      const titles = fresh.map((r) => r.title)
+      const descs = fresh.map((r) => r.desc.slice(0, 140))
+      const uniqIngs = Array.from(new Set(fresh.flatMap((r) => r.ingredients.map((i) => i.name)))).slice(0, 45)
+      const combined = [...titles, ...descs, ...uniqIngs]
+      const translatedAll = await translateTextsWithAi(combined, 'fa')
+      const n = fresh.length
+      fresh.forEach((r, idx) => {
+        if (translatedAll[idx]) r.title = translatedAll[idx]
+        if (translatedAll[n + idx]) r.desc = translatedAll[n + idx]
+      })
+      const map = new Map<string, string>()
+      uniqIngs.forEach((orig, i) => {
+        const tr = translatedAll[n * 2 + i]
+        if (tr) map.set(orig, tr)
+      })
+      fresh.forEach((r) => {
+        r.ingredients.forEach((ing) => {
+          const tr = map.get(ing.name)
+          if (tr) ing.name = tr
+        })
+      })
+    }
+
+    res.json({ recipes: fresh, translatedQuery: rawQuery && enQuery !== rawQuery ? enQuery : undefined })
+  } catch (err) {
+    console.error('[Diet Web error]', err)
+    res.status(502).json({ error: 'ارتباط با پایگاه غذای جهانی برقرار نشد. دوباره تلاش کنید.' })
   }
 })
 

@@ -65,13 +65,16 @@ export default function AiDiscover({
   const [added, setAdded] = useState<Record<string, boolean>>({})
   const [lastMode, setLastMode] = useState<'recommend' | 'search' | 'surprise' | ''>('')
   const [lastEngine, setLastEngine] = useState<'fa' | 'web' | 'ai'>(modeScope === 'book' ? 'fa' : 'web')
+  const [seenKeys, setSeenKeys] = useState<string[]>([])
+  const [translatedQuery, setTranslatedQuery] = useState('')
 
   const catList = Array.from(new Set([...PERSIAN_BOOK_CATEGORIES, ...(categories || [])]))
 
   const run = async (
     mode: 'recommend' | 'search' | 'surprise',
     engineOverride?: 'fa' | 'web' | 'ai',
-    categoryOverride?: string
+    categoryOverride?: string,
+    opts?: { appendFresh?: boolean }
   ) => {
     const useEng = engineOverride || engine
     const activeCat = categoryOverride !== undefined ? categoryOverride : category
@@ -86,6 +89,8 @@ export default function AiDiscover({
     setLastMode(mode)
     setLastEngine(useEng)
     setRawText('')
+    if (!opts?.appendFresh) setTranslatedQuery('')
+    const activeExclude = seenKeys.slice(-60)
     try {
       const targetKind: DiscoverKind = modeScope === 'book' ? 'book' : kind
       const isDirectFa = useEng === 'fa'
@@ -94,6 +99,7 @@ export default function AiDiscover({
       let list: DiscoverItem[] = []
       let raw = ''
       let srcs: Source[] = []
+      let trQuery = ''
 
       if (useEng === 'ai') {
         try {
@@ -147,6 +153,7 @@ export default function AiDiscover({
               category: activeCat,
               persianOnly: usePersianBooks,
               sourcePref: isDirectFa ? 'fa' : 'all',
+              excludeTitles: activeExclude,
             }),
           })
           if (r.ok) {
@@ -154,11 +161,13 @@ export default function AiDiscover({
               items?: DiscoverItem[]
               rawText?: string
               sources?: Source[]
+              translatedQuery?: string
             }
             if (Array.isArray(data.items) && data.items.length > 0) {
               list = data.items
               raw = data.rawText || ''
               srcs = Array.isArray(data.sources) ? data.sources : []
+              trQuery = data.translatedQuery || ''
               handled = true
             }
           }
@@ -174,13 +183,20 @@ export default function AiDiscover({
             category: activeCat,
             persianOnly: usePersianBooks,
             sourcePref: isDirectFa ? 'fa' : 'all',
+            excludeTitles: activeExclude,
           })
           list = direct.items
           srcs = direct.sources
+          trQuery = direct.translatedQuery || ''
         }
       }
 
-      setItems(list)
+      if (trQuery) setTranslatedQuery(trQuery)
+      if (list.length) {
+        const newKeys = list.map((it) => `${it.title}|${it.year || ''}`)
+        setSeenKeys((prev) => Array.from(new Set([...prev, ...newKeys])).slice(-80))
+      }
+      setItems((prev) => (opts?.appendFresh ? [...prev, ...list.filter((it) => !prev.some((p) => p.title === it.title && p.year === it.year))] : list))
       setRawText(raw)
       setSources(srcs)
       if (mode === 'surprise' && list.length) {
@@ -407,81 +423,112 @@ export default function AiDiscover({
         </div>
       )}
 
-      {items.length > 0 && (
-        <div className={'aid-grid' + (lastMode === 'surprise' ? ' surprise' : '')}>
-          {items.map((it, idx) => {
-            const key = it.title + '|' + it.year + '|' + it.kind
-            const meta = KIND_META[it.kind] || KIND_META.movie
-            const isAdded = !!added[key]
-            return (
-              <article
-                className={'aid-card' + (it.poster ? ' with-poster' : '') + (lastMode === 'surprise' ? ' gold' : '')}
-                key={key + '-' + idx}
-                style={{ animationDelay: idx * 60 + 'ms' }}
-              >
-                {it.poster && (
-                  <div className="aid-poster">
-                    <img src={it.poster} alt={it.title} loading="lazy" referrerPolicy="no-referrer" />
-                    <div className="aid-poster-fade" />
-                  </div>
-                )}
-                <div className="aid-card-body">
-                  <div className="aid-top-line">
-                    <span>{meta.label}</span>
-                    {it.hasPersian && <span>· ترجمه/نسخهٔ فارسی</span>}
-                    {it.rating && <span>· امتیاز {it.rating}</span>}
-                  </div>
-                  <h4 className="aid-title">{it.title}</h4>
-                  {it.originalTitle && it.originalTitle !== it.title && (
-                    <small className="aid-orig" dir="ltr">
-                      {it.originalTitle}
-                    </small>
-                  )}
-                  <div className="aid-meta">
-                    {[
-                      it.author,
-                      it.year ? fa(it.year) : '',
-                      it.genre,
-                      it.kind === 'book' && it.pages > 0 ? `${fa(it.pages)} صفحه` : '',
-                      (it.kind === 'series' || it.kind === 'anime') && it.total > 0 ? `${fa(it.total)} قسمت` : '',
-                      it.source,
-                    ]
-                      .filter(Boolean)
-                      .join(' · ')}
-                  </div>
-                  {it.translator && <small className="aid-trans">ترجمه / ناشر: {it.translator}</small>}
-                  {it.blurb && <p className="aid-blurb">{it.blurb}</p>}
-                  {it.why && <p className="aid-why">{it.why}</p>}
-                  <div className="aid-card-foot">
-                    <button
-                      type="button"
-                      className={'aid-add' + (isAdded ? ' done' : '')}
-                      disabled={isAdded}
-                      onClick={() => pick(it)}
-                    >
-                      {isAdded
-                        ? 'اضافه شد'
-                        : modeScope === 'book'
-                          ? 'افزودن به کتابخانه'
-                          : 'افزودن به LUNARFLIX'}
-                    </button>
-                    {it.url && (
-                      <a
-                        className="aid-ext"
-                        href={it.url}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        aria-label="مشاهده منبع"
-                      >
-                        ↗
-                      </a>
-                    )}
-                  </div>
-                </div>
-              </article>
-            )
-          })}
+      {translatedQuery && items.length > 0 && (
+        <div className="muted" style={{ fontSize: 12, marginTop: 8 }}>
+          🌐 جست‌وجوی جهانی خودکار با معادل: <b dir="ltr">{translatedQuery}</b> (خلاصه‌ها خودکار به فارسی ترجمه شدند)
         </div>
+      )}
+
+      {items.length > 0 && (
+        <>
+          <div className={'aid-grid' + (lastMode === 'surprise' ? ' surprise' : '')}>
+            {items.map((it, idx) => {
+              const key = it.title + '|' + it.year + '|' + it.kind
+              const meta = KIND_META[it.kind] || KIND_META.movie
+              const isAdded = !!added[key]
+              return (
+                <article
+                  className={'aid-card' + (it.poster ? ' with-poster' : '') + (lastMode === 'surprise' ? ' gold' : '')}
+                  key={key + '-' + idx}
+                  style={{ animationDelay: Math.min(idx, 10) * 45 + 'ms' }}
+                >
+                  {it.poster && (
+                    <div className="aid-poster">
+                      <img src={it.poster} alt={it.title} loading="lazy" referrerPolicy="no-referrer" />
+                      <div className="aid-poster-fade" />
+                    </div>
+                  )}
+                  <div className="aid-card-body">
+                    <div className="aid-top-line">
+                      <span>{meta.label}</span>
+                      {it.hasPersian && <span>· ترجمه/نسخهٔ فارسی</span>}
+                      {it.rating && <span>· امتیاز {it.rating}</span>}
+                    </div>
+                    <h4 className="aid-title">{it.title}</h4>
+                    {it.originalTitle && it.originalTitle !== it.title && (
+                      <small className="aid-orig" dir="ltr">
+                        {it.originalTitle}
+                      </small>
+                    )}
+                    <div className="aid-meta">
+                      {[
+                        it.author,
+                        it.year ? fa(it.year) : '',
+                        it.genre,
+                        it.kind === 'book' && it.pages > 0 ? `${fa(it.pages)} صفحه` : '',
+                        (it.kind === 'series' || it.kind === 'anime') && it.total > 0 ? `${fa(it.total)} قسمت` : '',
+                        it.source,
+                      ]
+                        .filter(Boolean)
+                        .join(' · ')}
+                    </div>
+                    {it.translator && <small className="aid-trans">ترجمه / ناشر: {it.translator}</small>}
+                    {it.blurb && <p className="aid-blurb">{it.blurb}</p>}
+                    {it.why && <p className="aid-why">{it.why}</p>}
+                    <div className="aid-card-foot">
+                      <button
+                        type="button"
+                        className={'aid-add' + (isAdded ? ' done' : '')}
+                        disabled={isAdded}
+                        onClick={() => pick(it)}
+                      >
+                        {isAdded
+                          ? 'اضافه شد'
+                          : modeScope === 'book'
+                            ? 'افزودن به کتابخانه'
+                            : 'افزودن به LUNARFLIX'}
+                      </button>
+                      {it.url && (
+                        <a
+                          className="aid-ext"
+                          href={it.url}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          aria-label="مشاهده منبع"
+                        >
+                          ↗
+                        </a>
+                      )}
+                    </div>
+                  </div>
+                </article>
+              )
+            })}
+          </div>
+          {engine !== 'ai' && (
+            <div style={{ display: 'flex', justifyContent: 'center', gap: 10, marginTop: 14, flexWrap: 'wrap' }}>
+              <button
+                type="button"
+                className="aid-btn web"
+                disabled={!!busy}
+                onClick={() => void run(lastMode || 'recommend', undefined, undefined, { appendFresh: true })}
+              >
+                {busy ? 'در حال دریافت…' : '✨ نتایج تازه و غیرتکراری بیشتر'}
+              </button>
+              <button
+                type="button"
+                className="aid-btn"
+                disabled={!!busy}
+                onClick={() => {
+                  setSeenKeys([])
+                  void run(lastMode || 'recommend')
+                }}
+              >
+                ↺ بازنشانی فهرست دیده‌شده‌ها
+              </button>
+            </div>
+          )}
+        </>
       )}
 
       {rawText && !items.length && <div className="aid-raw">{rawText}</div>}

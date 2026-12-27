@@ -10,6 +10,12 @@ import {
   searchPersianWikipediaBooks,
   searchPersianWikipediaMovies,
 } from './persianMedia'
+import {
+  filterExcludedItems,
+  isMostlyEnglish,
+  translateBatchToPersian,
+  translateTextToEnglish,
+} from './translate'
 
 type Source = { url: string; title: string }
 
@@ -291,97 +297,179 @@ async function discoverMoviesDirect(query: string, mode: string, mood: string): 
   })
 }
 
-async function discoverSeriesDirect(query: string, mode: string, mood: string): Promise<DiscoverItem[]> {
+async function discoverKitsuDirect(query: string, mode: string, offset = 0): Promise<DiscoverItem[]> {
   const isSearch = mode === 'search' && query.length > 0
-  if (isSearch) {
-    const data = (await fetchJson(
-      `https://api.tvmaze.com/search/shows?q=${encodeURIComponent(query)}`
-    )) as Array<{ show?: Record<string, any> }>
-    return (data || []).slice(0, 6).map((row) => {
-      const s = row.show || {}
+  const url = isSearch
+    ? `https://kitsu.io/api/edge/anime?filter[text]=${encodeURIComponent(query)}&page[limit]=14&page[offset]=${offset}`
+    : `https://kitsu.io/api/edge/anime?sort=-averageRating&page[limit]=16&page[offset]=${offset || Math.floor(Math.random() * 80)}`
+  const data = (await fetchJson(url, { headers: { Accept: 'application/vnd.api+json' } }, 7500)) as {
+    data?: Array<{ attributes?: Record<string, any> }>
+  }
+  return (data?.data || [])
+    .map((row) => {
+      const a = row.attributes || {}
+      const title = a.titles?.en || a.canonicalTitle || a.titles?.en_jp || ''
+      const orig = a.titles?.en_jp || a.canonicalTitle || ''
       return {
-        title: String(s.name || ''),
-        originalTitle: '',
-        kind: 'series' as const,
-        author: s.network?.name || '',
-        year: String(s.premiered || '').slice(0, 4),
-        genre: mapGenreFa((s.genres || [])[0], 'درام'),
-        rating: s.rating?.average ? `${s.rating.average}/10 TVMaze` : '',
+        title: String(title),
+        originalTitle: orig && orig !== title ? String(orig) : '',
+        kind: 'anime' as const,
+        author: 'Kitsu',
+        year: String(a.startDate || '').slice(0, 4),
+        genre: 'انیمیشن',
+        rating: a.averageRating ? `${(Number(a.averageRating) / 10).toFixed(1)}/10 Kitsu` : '',
         pages: 0,
-        total: 0,
-        blurb: stripHtml(s.summary, 240),
-        why: 'یافت‌شده به‌صورت زنده از پایگاه دادهٔ TVMaze',
-        poster: String(s.image?.original || s.image?.medium || '').replace(/^http:\/\//, 'https://') || undefined,
-        url: s.url || undefined,
-        source: 'TVMaze',
+        total: a.episodeCount && a.episodeCount > 0 ? a.episodeCount : 0,
+        blurb: stripHtml(a.synopsis, 280),
+        why: a.averageRating ? `امتیاز ${Number(a.averageRating).toFixed(0)}٪ در Kitsu` : 'یافت‌شده از Kitsu',
+        poster: a.posterImage?.large || a.posterImage?.medium || a.posterImage?.original || undefined,
+        url: a.slug ? `https://kitsu.io/anime/${a.slug}` : undefined,
+        source: 'Kitsu',
+      }
+    })
+    .filter((x) => x.title.length > 0)
+}
+
+async function discoverSeriesDirect(query: string, mode: string, mood: string, exclude: string[] = []): Promise<DiscoverItem[]> {
+  const isSearch = mode === 'search' && query.length > 0
+  const limit = mode === 'surprise' ? 3 : 12
+
+  const cinemetaTask = async (): Promise<DiscoverItem[]> => {
+    const url = isSearch
+      ? `https://v3-cinemeta.strem.io/catalog/series/top/search=${encodeURIComponent(query)}.json`
+      : (() => {
+          const g = moodToMovieGenre(mood)
+          return g
+            ? `https://cinemeta-catalogs.strem.io/top/catalog/series/top/genre=${encodeURIComponent(g)}.json`
+            : 'https://cinemeta-catalogs.strem.io/top/catalog/series/top.json'
+        })()
+    const data = (await fetchJson(url, undefined, 7500)) as { metas?: CinemetaMovie[] }
+    let rows = (data?.metas || []).filter((m) => m.name && (m.id || m.imdb_id))
+    if (!isSearch) {
+      const rated = rows.filter((m) => parseFloat(m.imdbRating || '0') >= 7.2)
+      if (rated.length >= limit) rows = rated
+    }
+    return rows.slice(0, isSearch ? 16 : 60).map((m) => ({
+      ...mapMovie(m, isSearch),
+      kind: 'series' as const,
+      why: isSearch ? 'سریال یافت‌شده از IMDb / Cinemeta' : 'از برترین سریال‌های IMDb / Cinemeta',
+    }))
+  }
+
+  const tvmazeTask = async (): Promise<DiscoverItem[]> => {
+    if (isSearch) {
+      const data = (await fetchJson(
+        `https://api.tvmaze.com/search/shows?q=${encodeURIComponent(query)}`
+      )) as Array<{ show?: Record<string, any> }>
+      return (data || []).slice(0, 12).map((row) => {
+        const s = row.show || {}
+        return {
+          title: String(s.name || ''),
+          originalTitle: '',
+          kind: 'series' as const,
+          author: s.network?.name || '',
+          year: String(s.premiered || '').slice(0, 4),
+          genre: mapGenreFa((s.genres || [])[0], 'درام'),
+          rating: s.rating?.average ? `${s.rating.average}/10 TVMaze` : '',
+          pages: 0,
+          total: 0,
+          blurb: stripHtml(s.summary, 280),
+          why: 'یافت‌شده به‌صورت زنده از پایگاه دادهٔ TVMaze',
+          poster: String(s.image?.original || s.image?.medium || '').replace(/^http:\/\//, 'https://') || undefined,
+          url: s.url || undefined,
+          source: 'TVMaze',
+        }
+      }).filter((x) => x.title.length > 0)
+    }
+
+    const page = Math.floor(Math.random() * 35)
+    const data = (await fetchJson(`https://api.tvmaze.com/shows?page=${page}`)) as Array<Record<string, any>>
+    const term = moodToSeriesTerm(mood)
+    let filtered = (data || []).filter((s) => (s.rating?.average || 0) >= 7.2 && s.image?.medium)
+    if (term) {
+      const byMood = filtered.filter((s) => (s.genres || []).some((g: string) => g.toLowerCase().includes(term)))
+      if (byMood.length >= 3) filtered = byMood
+    }
+    if (filtered.length < 4) filtered = (data || []).filter((s) => (s.rating?.average || 0) >= 6.4 && s.image?.medium)
+    return shuffle(filtered).slice(0, 14).map((s) => ({
+      title: String(s.name || ''),
+      originalTitle: '',
+      kind: 'series' as const,
+      author: s.network?.name || '',
+      year: String(s.premiered || '').slice(0, 4),
+      genre: mapGenreFa((s.genres || [])[0], 'درام'),
+      rating: s.rating?.average ? `${s.rating.average}/10 TVMaze` : '',
+      pages: 0,
+      total: 0,
+      blurb: stripHtml(s.summary, 280),
+      why: s.rating?.average ? `سریال تحسین‌شده با امتیاز ${s.rating.average} در TVMaze` : 'پیشنهاد زنده از TVMaze',
+      poster: String(s.image?.original || s.image?.medium || '').replace(/^http:\/\//, 'https://') || undefined,
+      url: s.url || undefined,
+      source: 'TVMaze',
+    }))
+  }
+
+  const [cmRes, tvRes] = await Promise.allSettled([cinemetaTask(), tvmazeTask()])
+  const merged = dedupeMediaResults([
+    ...(cmRes.status === 'fulfilled' ? cmRes.value : []),
+    ...(tvRes.status === 'fulfilled' ? tvRes.value : []),
+  ])
+  const fresh = filterExcludedItems(merged, exclude)
+  const pool = isSearch ? (fresh.length ? fresh : merged) : shuffle(fresh.length ? fresh : merged)
+  return pool.slice(0, limit)
+}
+
+async function discoverAnimeDirect(query: string, mode: string, mood: string, exclude: string[] = []): Promise<DiscoverItem[]> {
+  const isSearch = mode === 'search' && query.length > 0
+  const genre = isSearch ? '' : moodToAnimeGenre(mood)
+  const limit = mode === 'surprise' ? 3 : 12
+  const page = isSearch ? 1 : 1 + Math.floor(Math.random() * (genre ? 7 : 12))
+  const gql = isSearch
+    ? `query ($search: String) { Page(page: 1, perPage: 20) { media(type: ANIME, search: $search, sort: [SEARCH_MATCH, POPULARITY_DESC], isAdult: false) { title { english romaji } averageScore episodes seasonYear genres description(asHtml: false) coverImage { extraLarge large } siteUrl studios(isMain: true) { nodes { name } } } } }`
+    : genre
+      ? `query ($page: Int, $genre: String) { Page(page: $page, perPage: 24) { media(type: ANIME, genre: $genre, averageScore_greater: 70, sort: [POPULARITY_DESC, SCORE_DESC], isAdult: false) { title { english romaji } averageScore episodes seasonYear genres description(asHtml: false) coverImage { extraLarge large } siteUrl studios(isMain: true) { nodes { name } } } } }`
+      : `query ($page: Int) { Page(page: $page, perPage: 24) { media(type: ANIME, averageScore_greater: 74, sort: [POPULARITY_DESC, SCORE_DESC], isAdult: false) { title { english romaji } averageScore episodes seasonYear genres description(asHtml: false) coverImage { extraLarge large } siteUrl studios(isMain: true) { nodes { name } } } } }`
+  const variables = isSearch ? { search: query } : genre ? { page, genre } : { page }
+
+  const anilistTask = async (): Promise<DiscoverItem[]> => {
+    const data = (await fetchJson('https://graphql.anilist.co', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+      body: JSON.stringify({ query: gql, variables }),
+    })) as { data?: { Page?: { media?: Array<Record<string, any>> } } }
+    return (data?.data?.Page?.media || []).map((m) => {
+      const t = m.title?.english || m.title?.romaji || ''
+      const orig = m.title?.romaji || ''
+      return {
+        title: t,
+        originalTitle: orig && orig !== t ? orig : '',
+        kind: 'anime' as const,
+        author: m.studios?.nodes?.[0]?.name || '',
+        year: m.seasonYear ? String(m.seasonYear) : '',
+        genre: mapGenreFa((m.genres || []).join(' '), 'انیمیشن'),
+        rating: m.averageScore ? `${(m.averageScore / 10).toFixed(1)}/10 AniList` : '',
+        pages: 0,
+        total: m.episodes && m.episodes > 0 ? m.episodes : 0,
+        blurb: stripHtml(m.description, 280),
+        why: m.averageScore ? `امتیاز بالای ${m.averageScore}٪ در AniList` : 'انتخاب‌شده به‌صورت زنده از AniList',
+        poster: m.coverImage?.extraLarge || m.coverImage?.large || undefined,
+        url: m.siteUrl || undefined,
+        source: 'AniList',
       }
     }).filter((x) => x.title.length > 0)
   }
 
-  const page = Math.floor(Math.random() * 6)
-  const data = (await fetchJson(`https://api.tvmaze.com/shows?page=${page}`)) as Array<Record<string, any>>
-  const term = moodToSeriesTerm(mood)
-  let filtered = (data || []).filter((s) => (s.rating?.average || 0) >= 7.8 && s.image?.medium)
-  if (term) {
-    const byMood = filtered.filter((s) => (s.genres || []).some((g: string) => g.toLowerCase().includes(term)))
-    if (byMood.length >= 2) filtered = byMood
-  }
-  if (filtered.length < 3) filtered = (data || []).filter((s) => (s.rating?.average || 0) >= 7 && s.image?.medium)
-  return shuffle(filtered).slice(0, mode === 'surprise' ? 2 : 5).map((s) => ({
-    title: String(s.name || ''),
-    originalTitle: '',
-    kind: 'series' as const,
-    author: s.network?.name || '',
-    year: String(s.premiered || '').slice(0, 4),
-    genre: mapGenreFa((s.genres || [])[0], 'درام'),
-    rating: s.rating?.average ? `${s.rating.average}/10 TVMaze` : '',
-    pages: 0,
-    total: 0,
-    blurb: stripHtml(s.summary, 240),
-    why: s.rating?.average ? `سریال تحسین‌شده با امتیاز ${s.rating.average} در TVMaze` : 'پیشنهاد زنده از TVMaze',
-    poster: String(s.image?.original || s.image?.medium || '').replace(/^http:\/\//, 'https://') || undefined,
-    url: s.url || undefined,
-    source: 'TVMaze',
-  }))
-}
-
-async function discoverAnimeDirect(query: string, mode: string, mood: string): Promise<DiscoverItem[]> {
-  const isSearch = mode === 'search' && query.length > 0
-  const genre = isSearch ? '' : moodToAnimeGenre(mood)
-  const page = isSearch ? 1 : 1 + Math.floor(Math.random() * (genre ? 3 : 5))
-  const gql = isSearch
-    ? `query ($search: String) { Page(page: 1, perPage: 8) { media(type: ANIME, search: $search, sort: [SCORE_DESC, POPULARITY_DESC], isAdult: false) { title { english romaji } averageScore episodes seasonYear genres description(asHtml: false) coverImage { extraLarge large } siteUrl studios(isMain: true) { nodes { name } } } } }`
-    : genre
-      ? `query ($page: Int, $genre: String) { Page(page: $page, perPage: 16) { media(type: ANIME, genre: $genre, averageScore_greater: 74, sort: [SCORE_DESC, POPULARITY_DESC], isAdult: false) { title { english romaji } averageScore episodes seasonYear genres description(asHtml: false) coverImage { extraLarge large } siteUrl studios(isMain: true) { nodes { name } } } } }`
-      : `query ($page: Int) { Page(page: $page, perPage: 16) { media(type: ANIME, averageScore_greater: 78, sort: [SCORE_DESC, POPULARITY_DESC], isAdult: false) { title { english romaji } averageScore episodes seasonYear genres description(asHtml: false) coverImage { extraLarge large } siteUrl studios(isMain: true) { nodes { name } } } } }`
-  const variables = isSearch ? { search: query } : genre ? { page, genre } : { page }
-  const data = (await fetchJson('https://graphql.anilist.co', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-    body: JSON.stringify({ query: gql, variables }),
-  })) as { data?: { Page?: { media?: Array<Record<string, any>> } } }
-  const rows = data?.data?.Page?.media || []
-  const pool = isSearch ? rows : shuffle(rows)
-  return pool.slice(0, mode === 'surprise' ? 2 : 5).map((m) => {
-    const t = m.title?.english || m.title?.romaji || ''
-    const orig = m.title?.romaji || ''
-    return {
-      title: t,
-      originalTitle: orig && orig !== t ? orig : '',
-      kind: 'anime' as const,
-      author: m.studios?.nodes?.[0]?.name || '',
-      year: m.seasonYear ? String(m.seasonYear) : '',
-      genre: mapGenreFa((m.genres || []).join(' '), 'انیمیشن'),
-      rating: m.averageScore ? `${(m.averageScore / 10).toFixed(1)}/10 AniList` : '',
-      pages: 0,
-      total: m.episodes && m.episodes > 0 ? m.episodes : 0,
-      blurb: stripHtml(m.description, 240),
-      why: m.averageScore ? `امتیاز بالای ${m.averageScore}٪ در AniList` : 'انتخاب‌شده به‌صورت زنده از AniList',
-      poster: m.coverImage?.extraLarge || m.coverImage?.large || undefined,
-      url: m.siteUrl || undefined,
-      source: 'AniList',
-    }
-  }).filter((x) => x.title.length > 0)
+  const [alRes, kiRes] = await Promise.allSettled([
+    anilistTask(),
+    discoverKitsuDirect(query, mode, isSearch && exclude.length > 0 ? Math.min(20, exclude.length) : 0),
+  ])
+  const merged = dedupeMediaResults([
+    ...(alRes.status === 'fulfilled' ? alRes.value : []),
+    ...(kiRes.status === 'fulfilled' ? kiRes.value : []),
+  ])
+  const fresh = filterExcludedItems(merged, exclude)
+  const pool = isSearch ? (fresh.length ? fresh : merged) : shuffle(fresh.length ? fresh : merged)
+  return pool.slice(0, limit)
 }
 
 async function fetchPersianBooksDiscover(opts: {
@@ -563,85 +651,112 @@ export async function discoverWebDirect(opts: {
   category?: string
   persianOnly?: boolean
   sourcePref?: 'all' | 'fa' | 'global'
-}): Promise<{ items: DiscoverItem[]; sources: Source[] }> {
+  excludeTitles?: string[]
+}): Promise<{ items: DiscoverItem[]; sources: Source[]; translatedQuery?: string }> {
   const rawQuery = opts.query.trim()
   const isFaQuery = hasPersian(rawQuery)
+  const exclude = opts.excludeTitles || []
+  const targetLimit = opts.mode === 'surprise' ? 3 : 12
   const useFaSource = opts.sourcePref === 'fa' || (opts.kind === 'book' && opts.persianOnly)
-  const resolved = opts.mode === 'search' && isFaQuery ? (await resolvePersianToEnglish(rawQuery)).en : rawQuery
+  const resolved =
+    opts.mode === 'search' && isFaQuery
+      ? (await translateTextToEnglish(rawQuery)) || (await resolvePersianToEnglish(rawQuery)).en
+      : rawQuery
   const category = (opts.category || '').trim()
 
   let items: DiscoverItem[] = []
   if (opts.kind === 'book') {
     if (useFaSource) {
-      items = await fetchPersianBooksDiscover({ rawQuery, category, mode: opts.mode })
-      // If searching in Persian and want extra live covers, also merge global matches
-      if (opts.mode === 'search' && items.length < 3 && resolved) {
+      const faList = await fetchPersianBooksDiscover({ rawQuery, category, mode: opts.mode })
+      items = faList
+      if (opts.mode === 'search' && items.length < 6 && resolved) {
         try {
           const extra = await discoverBooksDirect(resolved, opts.mode, opts.mood, category, false, rawQuery)
-          items = dedupeMediaResults([...items, ...extra]).slice(0, 6)
+          items = dedupeMediaResults([...items, ...extra])
         } catch {}
       }
+      const fresh = filterExcludedItems(items, exclude)
+      items = (fresh.length ? fresh : items).slice(0, targetLimit)
     } else {
-      items = await discoverBooksDirect(resolved, opts.mode, opts.mood, category, false, rawQuery)
+      const globalItems = await discoverBooksDirect(resolved, opts.mode, opts.mood, category, false, rawQuery)
       if (opts.mode === 'search' && isFaQuery) {
         const faItems = await fetchPersianBooksDiscover({ rawQuery, category, mode: 'search' })
-        items = dedupeMediaResults([...faItems, ...items]).slice(0, 6)
+        items = dedupeMediaResults([...faItems, ...globalItems])
+      } else {
+        items = globalItems
       }
+      const fresh = filterExcludedItems(items, exclude)
+      items = (fresh.length ? fresh : items).slice(0, targetLimit)
     }
   } else if (opts.sourcePref === 'fa') {
     const faHits = await fetchPersianMoviesDiscover(rawQuery, opts.mode, opts.kind)
     items = faHits
-    if (opts.mode === 'search' && faHits.length < 3 && resolved) {
+    if (opts.mode === 'search' && faHits.length < 6 && resolved) {
       try {
         const extra =
           opts.kind === 'anime'
-            ? await discoverAnimeDirect(resolved, opts.mode, opts.mood)
+            ? await discoverAnimeDirect(resolved, opts.mode, opts.mood, exclude)
             : opts.kind === 'series'
-              ? await discoverSeriesDirect(resolved, opts.mode, opts.mood)
+              ? await discoverSeriesDirect(resolved, opts.mode, opts.mood, exclude)
               : await discoverMoviesDirect(resolved, opts.mode, opts.mood)
-        items = dedupeMediaResults([...faHits, ...extra]).slice(0, 6)
+        items = dedupeMediaResults([...faHits, ...extra]).slice(0, targetLimit)
       } catch {}
     }
   } else if (opts.kind === 'anime') {
     const [globalRes, faRes] = await Promise.allSettled([
-      discoverAnimeDirect(resolved, opts.mode, opts.mood),
+      discoverAnimeDirect(resolved, opts.mode, opts.mood, exclude),
       opts.mode === 'search' && isFaQuery ? fetchPersianMoviesDiscover(rawQuery, opts.mode, 'anime') : Promise.resolve([]),
     ])
-    items = dedupeMediaResults([
+    const merged = dedupeMediaResults([
       ...(faRes.status === 'fulfilled' ? faRes.value : []),
       ...(globalRes.status === 'fulfilled' ? globalRes.value : []),
-    ]).slice(0, 6)
+    ])
+    const fresh = filterExcludedItems(merged, exclude)
+    items = (fresh.length ? fresh : merged).slice(0, targetLimit)
   } else if (opts.kind === 'series') {
     const [globalRes, faRes] = await Promise.allSettled([
-      discoverSeriesDirect(resolved, opts.mode, opts.mood),
+      discoverSeriesDirect(resolved, opts.mode, opts.mood, exclude),
       opts.mode === 'search' && isFaQuery ? fetchPersianMoviesDiscover(rawQuery, opts.mode, 'series') : Promise.resolve([]),
     ])
-    items = dedupeMediaResults([
+    const merged = dedupeMediaResults([
       ...(faRes.status === 'fulfilled' ? faRes.value : []),
       ...(globalRes.status === 'fulfilled' ? globalRes.value : []),
-    ]).slice(0, 6)
+    ])
+    const fresh = filterExcludedItems(merged, exclude)
+    items = (fresh.length ? fresh : merged).slice(0, targetLimit)
   } else if (opts.kind === 'movie') {
     const [globalRes, faRes] = await Promise.allSettled([
       discoverMoviesDirect(resolved, opts.mode, opts.mood),
       opts.mode === 'search' && isFaQuery ? fetchPersianMoviesDiscover(rawQuery, opts.mode, 'movie') : Promise.resolve([]),
     ])
-    items = dedupeMediaResults([
+    const merged = dedupeMediaResults([
       ...(faRes.status === 'fulfilled' ? faRes.value : []),
       ...(globalRes.status === 'fulfilled' ? globalRes.value : []),
-    ]).slice(0, 6)
+    ])
+    const fresh = filterExcludedItems(merged, exclude)
+    items = (fresh.length ? fresh : merged).slice(0, targetLimit)
   } else {
     const res = await Promise.allSettled([
       ...(opts.mode === 'search' && isFaQuery ? [fetchPersianMoviesDiscover(rawQuery, opts.mode, 'any')] : []),
       discoverMoviesDirect(resolved, opts.mode, opts.mood),
-      discoverSeriesDirect(resolved, opts.mode, opts.mood),
-      discoverAnimeDirect(resolved, opts.mode, opts.mood),
+      discoverSeriesDirect(resolved, opts.mode, opts.mood, exclude),
+      discoverAnimeDirect(resolved, opts.mode, opts.mood, exclude),
     ])
     const merged: DiscoverItem[] = []
     for (const r of res) {
       if (r.status === 'fulfilled') merged.push(...r.value)
     }
     const deduped = dedupeMediaResults(merged)
-    items = opts.mode === 'surprise' ? shuffle(deduped).slice(0, 3) : opts.mode === 'search' ? deduped.slice(0, 6) : shuffle(deduped).slice(0, 6)
+    const fresh = filterExcludedItems(deduped, exclude)
+    const pool = fresh.length ? fresh : deduped
+    items = opts.mode === 'surprise' ? shuffle(pool).slice(0, 3) : opts.mode === 'search' ? pool.slice(0, targetLimit) : shuffle(pool).slice(0, targetLimit)
+  }
+
+  // Auto-translate English blurbs into Persian on the client too (works on static GitHub Pages!)
+  const blurbs = items.map((it) => it.blurb || '')
+  if (blurbs.some((b) => isMostlyEnglish(b))) {
+    const translated = await translateBatchToPersian(blurbs).catch(() => blurbs)
+    items = items.map((it, idx) => (translated[idx] ? { ...it, blurb: translated[idx] } : it))
   }
 
   const sources: Source[] = []
@@ -652,5 +767,9 @@ export async function discoverWebDirect(opts: {
       sources.push({ url: it.url, title: `${it.source || 'Web'}: ${it.title}` })
     }
   }
-  return { items, sources: sources.slice(0, 6) }
+  return {
+    items,
+    sources: sources.slice(0, 8),
+    translatedQuery: isFaQuery && resolved && resolved !== rawQuery ? resolved : undefined,
+  }
 }

@@ -7,6 +7,7 @@ import {
   searchPersianWikipediaBooks,
   searchPersianWikipediaMovies,
 } from './persianMedia'
+import { isMostlyEnglish, translateBatchToPersian, translateTextToEnglish } from './translate'
 
 export type Res = {
   id: string
@@ -63,11 +64,15 @@ export async function searchBooks(q: string, k: Keys, mode: SourceMode = 'all'):
   const useFa = mode === 'fa' || mode === 'all'
   const useGlobal = mode === 'global' || mode === 'all'
 
-  // Resolve Persian title to English so Open Library & Google Books also hit covers/page counts
+  // Resolve Persian title/author to English so Open Library & Google Books hit global editions too
   let resolvedEn = rawQ
   if (isFa && useGlobal) {
-    const r = await resolvePersianToEnglish(rawQ)
-    if (r.en) resolvedEn = r.en
+    const tr = await translateTextToEnglish(rawQ)
+    if (tr && tr !== rawQ) resolvedEn = tr
+    else {
+      const r = await resolvePersianToEnglish(rawQ)
+      if (r.en) resolvedEn = r.en
+    }
   }
 
   const tasks: Promise<void>[] = []
@@ -205,8 +210,14 @@ export async function searchBooks(q: string, k: Keys, mode: SourceMode = 'all'):
   }
 
   await Promise.allSettled(tasks)
-  const deduped = dedupeMediaResults(out)
+  const deduped = dedupeMediaResults(out).slice(0, 14)
   if (!deduped.length && errs.length >= 2) throw new Error('offline')
+  // Auto-translate English descriptions to Persian
+  const descs = deduped.map((r) => r.desc || '')
+  if (descs.some((d) => isMostlyEnglish(d))) {
+    const tr = await translateBatchToPersian(descs).catch(() => descs)
+    deduped.forEach((r, i) => { if (tr[i]) r.desc = tr[i] })
+  }
   return deduped
 }
 
@@ -245,8 +256,12 @@ export async function searchMovies(q: string, k: Keys, mode: SourceMode = 'all')
 
   let resolvedEn = rawQ
   if (isFa && useGlobal) {
-    const r = await resolvePersianToEnglish(rawQ)
-    if (r.en) resolvedEn = r.en
+    const tr = await translateTextToEnglish(rawQ)
+    if (tr && tr !== rawQ) resolvedEn = tr
+    else {
+      const r = await resolvePersianToEnglish(rawQ)
+      if (r.en) resolvedEn = r.en
+    }
   }
 
   const tasks: Promise<void>[] = []
@@ -363,6 +378,94 @@ export async function searchMovies(q: string, k: Keys, mode: SourceMode = 'all')
       })()
     )
 
+    // Live IMDb / Cinemeta series search
+    tasks.push(
+      (async () => {
+        try {
+          const j = await jget(
+            'https://v3-cinemeta.strem.io/catalog/series/top/search=' + encodeURIComponent(gq) + '.json'
+          )
+          ok = true
+          for (const m of (j?.metas || []).slice(0, 8)) {
+            if (!m.name) continue
+            const id = m.imdb_id || m.id || ''
+            out.push({
+              id: 'cs-' + id,
+              title: String(m.name),
+              sub: m.imdbRating ? `سریال · IMDb ${m.imdbRating}` : 'سریال · IMDb / Cinemeta',
+              year: String(m.year || m.releaseInfo || '').slice(0, 4),
+              cover: /^tt\d+$/.test(id)
+                ? `https://images.metahub.space/poster/medium/${id}/img`
+                : https(m.poster),
+              desc: strip(m.description).slice(0, 400),
+              kind: 'series',
+              src: 'IMDb سریال',
+            })
+          }
+        } catch {}
+      })()
+    )
+
+    // Live AniList & Kitsu anime search
+    tasks.push(
+      (async () => {
+        try {
+          const r = await fetch('https://graphql.anilist.co', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+            body: JSON.stringify({
+              query: `query ($search: String) { Page(page: 1, perPage: 6) { media(type: ANIME, search: $search, sort: [SEARCH_MATCH, POPULARITY_DESC], isAdult: false) { id title { english romaji } averageScore seasonYear episodes description(asHtml: false) coverImage { large } } } }`,
+              variables: { search: gq },
+            }),
+          })
+          if (r.ok) {
+            const j = await r.json()
+            ok = true
+            for (const m of j?.data?.Page?.media || []) {
+              const title = m.title?.english || m.title?.romaji || ''
+              if (!title) continue
+              out.push({
+                id: 'al-' + m.id,
+                title,
+                sub: m.averageScore ? `انیمه · ${m.averageScore}%` : 'انیمه · AniList',
+                year: m.seasonYear ? String(m.seasonYear) : '',
+                cover: m.coverImage?.large,
+                desc: strip(m.description).slice(0, 360),
+                genre: 'انیمیشن',
+                kind: 'series',
+                src: 'AniList انیمه',
+              })
+            }
+          }
+        } catch {}
+      })()
+    )
+
+    tasks.push(
+      (async () => {
+        try {
+          const j = await jget(`https://kitsu.io/api/edge/anime?filter[text]=${encodeURIComponent(gq)}&page[limit]=5`)
+          ok = true
+          for (const row of j?.data || []) {
+            const a = row.attributes || {}
+            const title = a.titles?.en || a.canonicalTitle || ''
+            if (!title) continue
+            out.push({
+              id: 'ki-' + row.id,
+              title,
+              sub: a.averageRating ? `انیمه · ${(Number(a.averageRating) / 10).toFixed(1)}/10` : 'انیمه · Kitsu',
+              year: String(a.startDate || '').slice(0, 4),
+              cover: a.posterImage?.medium || a.posterImage?.large,
+              desc: strip(a.synopsis).slice(0, 360),
+              genre: 'انیمیشن',
+              kind: 'series',
+              src: 'Kitsu انیمه',
+            })
+          }
+        } catch {}
+      })()
+    )
+
     tasks.push(
       (async () => {
         try {
@@ -393,8 +496,13 @@ export async function searchMovies(q: string, k: Keys, mode: SourceMode = 'all')
   }
 
   await Promise.allSettled(tasks)
-  const deduped = dedupeMediaResults(out)
+  const deduped = dedupeMediaResults(out).slice(0, 16)
   if (!deduped.length && !ok) throw new Error('offline')
+  const descs = deduped.map((r) => r.desc || '')
+  if (descs.some((d) => isMostlyEnglish(d))) {
+    const tr = await translateBatchToPersian(descs).catch(() => descs)
+    deduped.forEach((r, i) => { if (tr[i]) r.desc = tr[i] })
+  }
   return deduped
 }
 

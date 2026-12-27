@@ -1,0 +1,118 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private metadata for a LUNAR planner user synced across devices.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the planner owner."
+        },
+        "displayName": {
+          "type": "string",
+          "maxLength": 120,
+          "description": "Display name from Google Sign-In."
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 180,
+          "description": "Verified Google account email (owner-only PII)."
+        },
+        "lastDevice": {
+          "type": "string",
+          "maxLength": 120,
+          "description": "Short label describing the device that synced last."
+        },
+        "schemaVersion": {
+          "type": "integer",
+          "description": "Planner sync schema version number."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when cloud sync was initialized."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the last profile or sync update."
+        }
+      },
+      "required": ["ownerId", "displayName", "email", "lastDevice", "schemaVersion", "createdAt", "updatedAt"]
+    },
+    "PlannerBucket": {
+      "title": "PlannerBucket",
+      "description": "A modular slice of the owner's LUNAR planner state (native Firestore map) enabling low-quota, conflict-safe cross-device sync.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the bucket owner."
+        },
+        "bucket": {
+          "type": "string",
+          "enum": [
+            "tasks",
+            "books",
+            "media",
+            "lists",
+            "journal",
+            "beauty",
+            "wellness",
+            "finance",
+            "goals",
+            "wardrobe",
+            "life",
+            "canvas",
+            "notes",
+            "settings"
+          ],
+          "description": "Logical slice name matching the document ID."
+        },
+        "data": {
+          "type": "object",
+          "description": "Native Firestore map containing the state fields for this planner slice."
+        },
+        "clientUpdatedAt": {
+          "type": "number",
+          "description": "Client epoch timestamp (ms) used for offline-safe merge resolution."
+        },
+        "deviceId": {
+          "type": "string",
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Identifier of the device that wrote this update."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when this bucket was first created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when this bucket was last updated."
+        }
+      },
+      "required": ["ownerId", "bucket", "data", "clientUpdatedAt", "deviceId", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Owner-only private profile and sync metadata document."
+    },
+    "/users/{userId}/planner/{bucketKey}": {
+      "schema": { "$ref": "#/entities/PlannerBucket" },
+      "description": "Owner-only planner state slice documents synced in real time across phone, tablet, and laptop."
+    }
+  }
+}
