@@ -48,9 +48,11 @@ interface CloudSyncValue {
   user: User | null
   syncStatus: SyncStatus
   syncError: string
+  syncErrorCode: string
   lastSyncedAt: number | null
   trimmedWarning: boolean
   signInWithGoogle: () => Promise<void>
+  signInWithGoogleCredential: (idToken: string) => Promise<void>
   signOutCloud: () => Promise<void>
   syncNow: () => Promise<void>
 }
@@ -102,16 +104,57 @@ function isQuotaError(err: unknown): boolean {
   return /quota exceeded|resource-exhausted/i.test(msg)
 }
 
-function mapSyncErrorMessage(err: unknown): string {
-  const msg = err instanceof Error ? err.message : String(err)
-  if (isQuotaError(err)) {
-    return 'سهمیهٔ روزانهٔ همگام‌سازی ابری پر شده است؛ فردا دوباره آزاد می‌شود و داده‌های آفلاین شما کاملاً محفوظ است.'
+function mapSyncErrorMessage(err: unknown): { msg: string; code: string } {
+  const rawMsg = err instanceof Error ? err.message : String(err)
+  const code = (err as { code?: string })?.code || ''
+  console.error('[FIREBASE_AUTH_ERROR]', code, rawMsg, err)
+  if (typeof window !== 'undefined') {
+    ;(window as unknown as { __lastAuthError?: unknown }).__lastAuthError = { code, message: rawMsg }
   }
-  if (/popup-closed-by-user/i.test(msg)) return ''
-  if (/popup-blocked/i.test(msg)) return 'مرورگر پنجرهٔ ورود گوگل را مسدود کرد. لطفاً اجازهٔ باز شدن پاپ‌آپ را بدهید.'
-  if (/network-request-failed|offline/i.test(msg)) return 'اتصال اینترنت برقرار نیست؛ تغییرات روی دستگاه ذخیره می‌شوند و با اتصال بعدی همگام خواهند شد.'
-  if (/missing or insufficient permissions/i.test(msg)) return 'دسترسی امنیتی همگام‌سازی رد شد. لطفاً دوباره با حساب گوگل وارد شوید.'
-  return 'خطا در همگام‌سازی ابری. داده‌های شما روی دستگاه محفوظ است.'
+  if (isQuotaError(err)) {
+    return {
+      msg: 'سهمیهٔ روزانهٔ همگام‌سازی ابری پر شده است؛ فردا دوباره آزاد می‌شود و داده‌های آفلاین شما کاملاً محفوظ است.',
+      code,
+    }
+  }
+  if (/popup-closed-by-user/i.test(rawMsg) || code === 'auth/popup-closed-by-user') {
+    return { msg: '', code }
+  }
+  if (/popup-blocked/i.test(rawMsg) || code === 'auth/popup-blocked') {
+    return {
+      msg: 'مرورگر پنجرهٔ ورود گوگل را مسدود کرد. لطفاً اجازهٔ باز شدن پاپ‌آپ (Pop-up) را در تنظیمات مرورگر فعال کنید.',
+      code,
+    }
+  }
+  if (code === 'auth/unauthorized-domain' || /unauthorized domain/i.test(rawMsg)) {
+    const domain = typeof window !== 'undefined' ? window.location.hostname : 'این دامنه'
+    return {
+      msg: `دامنهٔ فعلی (${domain}) در لیست دامنه‌های مجاز Firebase قرار ندارد.`,
+      code: 'auth/unauthorized-domain',
+    }
+  }
+  if (code === 'auth/operation-not-allowed' || /operation not allowed/i.test(rawMsg)) {
+    return {
+      msg: 'ورود با گوگل در کنسول Firebase هنوز فعال نشده است. لطفاً در Firebase Console بخش Authentication > Sign-in method گزینه Google را فعال کنید.',
+      code,
+    }
+  }
+  if (/network-request-failed|offline/i.test(rawMsg) || code === 'auth/network-request-failed') {
+    return {
+      msg: 'اتصال اینترنت برقرار نیست؛ تغییرات روی دستگاه ذخیره می‌شوند و با اتصال بعدی همگام خواهند شد.',
+      code,
+    }
+  }
+  if (/missing or insufficient permissions/i.test(rawMsg)) {
+    return {
+      msg: 'دسترسی امنیتی همگام‌سازی رد شد. لطفاً دوباره با حساب گوگل وارد شوید.',
+      code,
+    }
+  }
+  return {
+    msg: `خطا در ورود به حساب (${code || 'AUTH_ERROR'}): ${rawMsg || 'خطای نامشخص'}`,
+    code: code || 'auth/unknown',
+  }
 }
 
 const CloudSyncCtx = createContext<CloudSyncValue>({
@@ -119,9 +162,11 @@ const CloudSyncCtx = createContext<CloudSyncValue>({
   user: null,
   syncStatus: 'signed-out',
   syncError: '',
+  syncErrorCode: '',
   lastSyncedAt: null,
   trimmedWarning: false,
   signInWithGoogle: async () => {},
+  signInWithGoogleCredential: async () => {},
   signOutCloud: async () => {},
   syncNow: async () => {},
 })
@@ -134,6 +179,7 @@ export function CloudSyncProvider({ children }: { children: ReactNode }) {
     typeof navigator !== 'undefined' && !navigator.onLine ? 'offline' : 'signed-out'
   )
   const [syncError, setSyncError] = useState('')
+  const [syncErrorCode, setSyncErrorCode] = useState('')
   const [lastSyncedAt, setLastSyncedAt] = useState<number | null>(null)
   const [trimmedWarning, setTrimmedWarning] = useState(false)
 
@@ -158,6 +204,7 @@ export function CloudSyncProvider({ children }: { children: ReactNode }) {
         remoteExistsRef.current.clear()
         setSyncStatus(typeof navigator !== 'undefined' && !navigator.onLine ? 'offline' : 'signed-out')
         setSyncError('')
+        setSyncErrorCode('')
       }
     })
     return unsub
@@ -334,12 +381,13 @@ export function CloudSyncProvider({ children }: { children: ReactNode }) {
         setLastSyncedAt(Date.now())
         setSyncStatus('synced')
       } catch (err) {
+        const res = mapSyncErrorMessage(err)
+        setSyncError(res.msg)
+        setSyncErrorCode(res.code)
         if (err instanceof Error && /permission/i.test(err.message)) {
-          setSyncError(mapSyncErrorMessage(err))
           setSyncStatus('error')
           return
         }
-        setSyncError(mapSyncErrorMessage(err))
         setSyncStatus(navigator.onLine ? 'error' : 'offline')
       }
     },
@@ -398,13 +446,14 @@ export function CloudSyncProvider({ children }: { children: ReactNode }) {
         }
       },
       (error) => {
+        const res = mapSyncErrorMessage(error)
+        setSyncError(res.msg)
+        setSyncErrorCode(res.code)
         if (isQuotaError(error)) {
           quotaHitRef.current = true
-          setSyncError(mapSyncErrorMessage(error))
           setSyncStatus('error')
           return
         }
-        setSyncError(mapSyncErrorMessage(error))
         setSyncStatus(navigator.onLine ? 'error' : 'offline')
         try {
           handleFirestoreError(error, OperationType.LIST, colPath)
@@ -447,9 +496,12 @@ export function CloudSyncProvider({ children }: { children: ReactNode }) {
           }
           setLastSyncedAt(Date.now())
           setSyncError('')
+          setSyncErrorCode('')
           setSyncStatus('synced')
         } catch (err) {
-          setSyncError(mapSyncErrorMessage(err))
+          const res = mapSyncErrorMessage(err)
+          setSyncError(res.msg)
+          setSyncErrorCode(res.code)
           setSyncStatus(navigator.onLine ? 'error' : 'offline')
         }
       })()
@@ -459,12 +511,31 @@ export function CloudSyncProvider({ children }: { children: ReactNode }) {
 
   const signInWithGoogle = useCallback(async () => {
     setSyncError('')
+    setSyncErrorCode('')
     try {
       await signInWithPopup(auth, googleProvider)
     } catch (err) {
-      const msg = mapSyncErrorMessage(err)
-      if (msg) {
-        setSyncError(msg)
+      const res = mapSyncErrorMessage(err)
+      if (res.msg) {
+        setSyncError(res.msg)
+        setSyncErrorCode(res.code)
+        setSyncStatus('error')
+      }
+    }
+  }, [])
+
+  const signInWithGoogleCredential = useCallback(async (idToken: string) => {
+    setSyncError('')
+    setSyncErrorCode('')
+    try {
+      const { GoogleAuthProvider, signInWithCredential } = await import('firebase/auth')
+      const cred = GoogleAuthProvider.credential(idToken)
+      await signInWithCredential(auth, cred)
+    } catch (err) {
+      const res = mapSyncErrorMessage(err)
+      if (res.msg) {
+        setSyncError(res.msg)
+        setSyncErrorCode(res.code)
         setSyncStatus('error')
       }
     }
@@ -474,8 +545,11 @@ export function CloudSyncProvider({ children }: { children: ReactNode }) {
     try {
       await signOut(auth)
       setSyncError('')
+      setSyncErrorCode('')
     } catch (err) {
-      setSyncError(mapSyncErrorMessage(err))
+      const res = mapSyncErrorMessage(err)
+      setSyncError(res.msg)
+      setSyncErrorCode(res.code)
     }
   }, [])
 
@@ -491,13 +565,27 @@ export function CloudSyncProvider({ children }: { children: ReactNode }) {
       user,
       syncStatus,
       syncError,
+      syncErrorCode,
       lastSyncedAt,
       trimmedWarning,
       signInWithGoogle,
+      signInWithGoogleCredential,
       signOutCloud,
       syncNow,
     }),
-    [authReady, user, syncStatus, syncError, lastSyncedAt, trimmedWarning, signInWithGoogle, signOutCloud, syncNow]
+    [
+      authReady,
+      user,
+      syncStatus,
+      syncError,
+      syncErrorCode,
+      lastSyncedAt,
+      trimmedWarning,
+      signInWithGoogle,
+      signInWithGoogleCredential,
+      signOutCloud,
+      syncNow,
+    ]
   )
 
   return <CloudSyncCtx.Provider value={value}>{children}</CloudSyncCtx.Provider>

@@ -24,6 +24,70 @@ export default function Settings(){
   const usedBytes=storage?.usedBytes??(localStorage.getItem('lunar-v1')||'').length*2
   const quotaBytes=storage?.quotaBytes??(250*1024*1024)
   const pct=storage?.pct??Math.min(100,usedBytes/quotaBytes*100)
+  const gisRef = (window as unknown as { __gisRef?: React.RefObject<HTMLDivElement> }).__gisRef
+  const [copied, setCopied] = useState(false)
+  const currentHostname = typeof window !== 'undefined' ? window.location.hostname : 'europe-west2.run.app'
+
+  useEffect(() => {
+    if (cloud.user) return
+    const clientId = '1050217518057-akdbv9uvut6tj9pfteu8dtf3041bp6ns.apps.googleusercontent.com'
+    let active = true
+
+    const setupGis = () => {
+      const g = (window as unknown as { google?: { accounts?: { id?: { initialize: (c: unknown) => void; renderButton: (el: HTMLElement, opts: unknown) => void } } } }).google?.accounts?.id
+      const el = document.getElementById('lunar-gis-slot')
+      if (!g || !el || !active) return
+      try {
+        g.initialize({
+          client_id: clientId,
+          callback: async (res: { credential?: string }) => {
+            if (res.credential) {
+              await cloud.signInWithGoogleCredential(res.credential)
+            }
+          },
+        })
+        g.renderButton(el, {
+          theme: 'outline',
+          size: 'large',
+          text: 'signin_with',
+          shape: 'pill',
+          locale: s.settings.lang === 'fa' ? 'fa' : 'en',
+        })
+      } catch (err) {
+        console.warn('[GIS_SETUP_ERROR]', err)
+      }
+    }
+
+    if ((window as unknown as { google?: { accounts?: { id?: unknown } } }).google?.accounts?.id) {
+      setupGis()
+    } else {
+      const existing = document.getElementById('google-gsi-script')
+      if (!existing) {
+        const script = document.createElement('script')
+        script.id = 'google-gsi-script'
+        script.src = 'https://accounts.google.com/gsi/client'
+        script.async = true
+        script.defer = true
+        script.onload = setupGis
+        document.head.appendChild(script)
+      } else {
+        setupGis()
+      }
+    }
+    return () => {
+      active = false
+    }
+  }, [cloud.user, s.settings.lang, cloud.signInWithGoogleCredential])
+
+  const copyDomain = (dom: string) => {
+    if (typeof navigator !== 'undefined' && navigator.clipboard) {
+      void navigator.clipboard.writeText(dom).then(() => {
+        setCopied(true)
+        setTimeout(() => setCopied(false), 2000)
+      })
+    }
+  }
+
   return <div>
     <div className="card">
       <div className="row" style={{justifyContent:'space-between',alignItems:'center',gap:8,flexWrap:'wrap'}}>
@@ -32,9 +96,66 @@ export default function Settings(){
       </div>
       {!cloud.user?<>
         <p className="muted" style={{margin:'8px 0'}}>{l('با ورود به حساب گوگل، هر تغییری در پلنر (کارها، کتاب‌ها، فیلم‌ها، ژورنال، رژیم غذایی، لیست خرید و تنظیمات) به‌صورت زنده روی گوشی، تبلت و لپ‌تاپ همگام می‌شود و در حالت آفلاین هم روی دستگاه در دسترس می‌ماند.','Sign in with Google to sync your planner live across phone, tablet, and laptop while keeping offline access on every device.')}</p>
-        <div className="row">
-          <button type="button" onClick={()=>{void cloud.signInWithGoogle()}} disabled={!cloud.authReady}>🔐 {l('ورود با حساب گوگل','Sign in with Google')}</button>
+        
+        <div style={{display:'flex',gap:10,alignItems:'center',flexWrap:'wrap',margin:'10px 0'}}>
+          <div id="lunar-gis-slot" style={{minHeight:40}} />
+          <button type="button" onClick={()=>{void cloud.signInWithGoogle()}} disabled={!cloud.authReady}>
+            🔐 {l('ورود با حساب گوگل (پاپ‌آپ)','Sign in with Google')}
+          </button>
         </div>
+
+        {(cloud.syncErrorCode === 'auth/unauthorized-domain' || (cloud.syncError && cloud.syncError.includes('دامنه‌های مجاز'))) && (
+          <div style={{background:'rgba(255,158,210,0.12)',border:'1px solid rgba(255,158,210,0.35)',borderRadius:10,padding:14,marginTop:12}}>
+            <div style={{display:'flex',justifyContent:'space-between',alignItems:'center',gap:8,flexWrap:'wrap'}}>
+              <b style={{color:'#ff9ed2'}}>⚠️ {l('دلیل خطا: دامنه هنوز در Firebase ثبت نشده است','Reason: Domain not yet authorized in Firebase')}</b>
+              <a
+                href="https://console.firebase.google.com/project/startup-stream-h3x0l/authentication/settings"
+                target="_blank"
+                rel="noreferrer"
+                style={{color:'#9fd0ff',textDecoration:'underline',fontWeight:'bold',fontSize:'0.88rem'}}
+              >
+                ↗ {l('باز کردن تنظیمات Firebase Console','Open Firebase Console Settings')}
+              </a>
+            </div>
+            <p style={{margin:'8px 0 6px',fontSize:'0.86rem',lineHeight:1.6}}>
+              {l(
+                'فایربیس برای امنیت، فقط به دامنه‌هایی که در کنسول تعریف شده باشند اجازهٔ باز کردن پنجرهٔ ورود گوگل می‌دهد. برای حل این موضوع، فقط ۱ بار مراحل زیر را انجام دهید:',
+                'Firebase only allows Google Sign-In popups on authorized domains. Please add your domain once in Firebase Console:'
+              )}
+            </p>
+            <ol style={{paddingRight:18,margin:'6px 0',fontSize:'0.84rem',lineHeight:1.7}}>
+              <li>
+                {l('روی لینک بالا کلیک کنید تا صفحهٔ تنظیمات احراز هویت پروژهٔ ','Click the link above to open Settings for ')}
+                <code>startup-stream-h3x0l</code>
+                {l(' باز شود.','.')}
+              </li>
+              <li>{l('در بخش «Authorized domains» (دامنه‌های مجاز)، دکمهٔ «Add domain» را بزنید.','Under "Authorized domains", click "Add domain".')}</li>
+              <li>
+                {l('این دو دامنه را اضافه کنید:','Add these domains:')}
+                <div style={{display:'flex',gap:8,flexWrap:'wrap',marginTop:6,alignItems:'center'}}>
+                  <button
+                    type="button"
+                    onClick={()=>copyDomain(currentHostname)}
+                    title={l('کلیک برای کپی','Click to copy')}
+                    style={{padding:'4px 10px',fontSize:'0.82rem',cursor:'pointer',fontFamily:'monospace'}}
+                  >
+                    📋 {currentHostname}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={()=>copyDomain('github.io')}
+                    title={l('کلیک برای کپی','Click to copy')}
+                    style={{padding:'4px 10px',fontSize:'0.82rem',cursor:'pointer',fontFamily:'monospace'}}
+                  >
+                    📋 github.io
+                  </button>
+                  {copied&&<span style={{color:'#a8f0c0',fontSize:'0.8rem'}}>✓ کپی شد!</span>}
+                </div>
+              </li>
+              <li>{l('سپس دکمهٔ ورود با گوگل را مجدداً بزنید تا بلافاصله وارد شوید.','Then click "Sign in with Google" again to complete sign-in.')}</li>
+            </ol>
+          </div>
+        )}
       </>:<>
         <div className="row" style={{alignItems:'center',gap:10,margin:'8px 0',flexWrap:'wrap'}}>
           {cloud.user.photoURL&&<img src={cloud.user.photoURL} alt="" referrerPolicy="no-referrer" style={{width:34,height:34,borderRadius:'50%',objectFit:'cover'}}/>}
@@ -48,7 +169,7 @@ export default function Settings(){
         {cloud.lastSyncedAt&&<small className="muted">{l('آخرین همگام‌سازی: ','Last synced: ')}{new Date(cloud.lastSyncedAt).toLocaleTimeString(s.settings.lang==='fa'?'fa-IR':'en-US',{hour:'2-digit',minute:'2-digit'})}</small>}
         {cloud.trimmedWarning&&<small className="muted" style={{display:'block',marginTop:6}}>{l('توجه: عکس‌های خیلی حجیم فقط در حافظهٔ آفلاین همین دستگاه نگهداری می‌شوند تا سهمیهٔ ابری پر نشود.','Note: very large images stay stored locally on this device so cloud quota is preserved.')}</small>}
       </>}
-      {cloud.syncError&&<small style={{display:'block',marginTop:6,color:'#ff9aa8'}}>{cloud.syncError}</small>}
+      {cloud.syncError&&!cloud.syncError.includes('دامنه‌های مجاز')&&cloud.syncErrorCode!=='auth/unauthorized-domain'&&<small style={{display:'block',marginTop:6,color:'#ff9aa8'}}>{cloud.syncError}</small>}
     </div>
     <div className="card">
       <div className="row" style={{justifyContent:'space-between',alignItems:'center'}}>
