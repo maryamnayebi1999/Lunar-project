@@ -118,11 +118,14 @@ function norm(o:any):State{
   return s as State}
 function load():State{try{const r=localStorage.getItem(KEY);if(r)return norm(JSON.parse(r))}catch(e){console.error(e)}return empty}
 export const uid=()=>Math.random().toString(36).slice(2,10)
-const Ctx=createContext<{s:State;set:(f:(s:State)=>State)=>void}>(null as any)
+const Ctx=createContext<{s:State;set:(f:(s:State)=>State)=>void;applyRemote:(f:(s:State)=>State)=>void;hydrated:boolean;editSeq:number}>(null as any)
 let quotaWarned=false
 export function Provider({children}:{children:ReactNode}){
   const[s,setS]=useState<State>(load)
-  const set=useCallback((f:(s:State)=>State)=>{touchedRef.current=true;setS(f)},[])
+  const[hydrated,setHydrated]=useState(false)
+  const[editSeq,setEditSeq]=useState(0)
+  const set=useCallback((f:(s:State)=>State)=>{touchedRef.current=true;setEditSeq(n=>n+1);setS(f)},[])
+  const applyRemote=useCallback((f:(s:State)=>State)=>{setS(f)},[])
   const latest=useRef(s);latest.current=s
   const timer=useRef(0)
   const hydratedRef=useRef(false)
@@ -172,6 +175,7 @@ export function Provider({children}:{children:ReactNode}){
         }catch{}
       }
       hydratedRef.current=true
+      setHydrated(true)
       if(touchedRef.current)flush()
     })
     return()=>{active=false}
@@ -183,7 +187,7 @@ export function Provider({children}:{children:ReactNode}){
     timer.current=window.setTimeout(flush,420)
   },[s,flush])
   useEffect(()=>{const hide=()=>{if(document.visibilityState==='hidden')flush()};window.addEventListener('pagehide',flush);document.addEventListener('visibilitychange',hide);return()=>{window.removeEventListener('pagehide',flush);document.removeEventListener('visibilitychange',hide)}},[flush])
-  const value=useMemo(()=>({s,set}),[s,set])
+  const value=useMemo(()=>({s,set,applyRemote,hydrated,editSeq}),[s,set,applyRemote,hydrated,editSeq])
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>
 }
 export const useS=()=>useContext(Ctx)
