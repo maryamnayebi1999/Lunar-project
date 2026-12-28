@@ -1,5 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, ReactNode } from 'react'
 import { idbReadState, idbWriteState, requestPersistentStorage, shouldMirrorLocal } from './idbStore'
+import { DEFAULT_FIN_CATS, type FinCat, type Loan } from './financeLoans'
+export type { FinCat, Loan }
 export type Book={id:string;title:string;author:string;category:string;status:'toread'|'reading'|'done';progress:number;fav:boolean;notes:string;cover?:string;photo?:string;pages?:number;page?:number;readMin?:number;startDate?:string;endDate?:string;rating?:number}
 export type Task={id:string;title:string;cat:string;date:string;mins:number;prio:1|2|3;done:boolean;start?:string;end?:string;repeat?:'none'|'daily'|'weekly';doneDates?:string[]}
 export type Product={id:string;name:string;brand:string;cat:string;skin:string;actives:string;howto:string;fav:boolean;notes:string;img?:string}
@@ -37,8 +39,8 @@ export type WardrobeSeason='all'|'spring'|'summer'|'autumn'|'winter'
 export type WardrobeItem={id:string;name:string;cat:WardrobeCat;color:string;season:WardrobeSeason;occasion:string;brand:string;notes:string;img?:string;fav:boolean;wears:number;lastWorn?:string}
 export type Outfit={id:string;name:string;itemIds:string[];occasion:string;season:WardrobeSeason;notes:string;fav:boolean;wears:number;lastWorn?:string;createdAt:string}
 export interface Settings{morning:string;evening:string;lang:'fa'|'en';theme:'purple'|'rose'|'midnight';mode:'auto'|'light'|'dark';quietFrom:string;quietTo:string;notify:boolean;scheduled:boolean}
-export interface State{books:Book[];tasks:Task[];products:Product[];routines:Routine[];routineLog:Record<string,string[]>;journal:Journal[];rest:Rest[];cycles:Cycle[];cycleLogs:Record<string,CycleLog>;sessions:Session[];reminders:Reminder[];placed:Record<string,Placed[]>;favStickers:string[];customStickers:Custom[];goals:Goal[];readLog:Record<string,number>;dayNotes:Record<string,string>;notified:Record<string,boolean>;hot:Record<string,Box>;ink:Record<string,string>;txs:Tx[];budgets:Record<string,number>;savings:Saving[];subs:Sub[];debts:Debt[];media:Media[];habits:Habit[];lists:ListT[];weights:Weight[];workouts:Workout[];meds:Med[];wardrobe:WardrobeItem[];outfits:Outfit[];life:Life;settings:Settings}
-export const empty:State={books:[],tasks:[],products:[],routines:[{id:'am',name:'روتین صبح',when:'am',items:[]},{id:'pm',name:'روتین شب',when:'pm',items:[]}],routineLog:{},journal:[],rest:[],cycles:[],cycleLogs:{},sessions:[],reminders:[],placed:{},favStickers:[],customStickers:[],goals:[],readLog:{},dayNotes:{},notified:{},hot:{},ink:{},txs:[],budgets:{},savings:[],subs:[],debts:[],media:[],habits:[],lists:[],weights:[],workouts:[],meds:[],wardrobe:[],outfits:[],life:{name:'',applied:false,goals:[],pipe:[],papers:[],refl:{},learn:{},errors:[],body:[]},settings:{morning:'08:00',evening:'21:00',lang:'fa',theme:'purple',mode:'auto',quietFrom:'22:30',quietTo:'07:00',notify:false,scheduled:true}}
+export interface State{books:Book[];tasks:Task[];products:Product[];routines:Routine[];routineLog:Record<string,string[]>;journal:Journal[];rest:Rest[];cycles:Cycle[];cycleLogs:Record<string,CycleLog>;sessions:Session[];reminders:Reminder[];placed:Record<string,Placed[]>;favStickers:string[];customStickers:Custom[];goals:Goal[];readLog:Record<string,number>;dayNotes:Record<string,string>;notified:Record<string,boolean>;hot:Record<string,Box>;ink:Record<string,string>;txs:Tx[];budgets:Record<string,number>;savings:Saving[];subs:Sub[];debts:Debt[];loans:Loan[];finCats:FinCat[];media:Media[];habits:Habit[];lists:ListT[];weights:Weight[];workouts:Workout[];meds:Med[];wardrobe:WardrobeItem[];outfits:Outfit[];life:Life;settings:Settings}
+export const empty:State={books:[],tasks:[],products:[],routines:[{id:'am',name:'روتین صبح',when:'am',items:[]},{id:'pm',name:'روتین شب',when:'pm',items:[]}],routineLog:{},journal:[],rest:[],cycles:[],cycleLogs:{},sessions:[],reminders:[],placed:{},favStickers:[],customStickers:[],goals:[],readLog:{},dayNotes:{},notified:{},hot:{},ink:{},txs:[],budgets:{},savings:[],subs:[],debts:[],loans:[],finCats:DEFAULT_FIN_CATS,media:[],habits:[],lists:[],weights:[],workouts:[],meds:[],wardrobe:[],outfits:[],life:{name:'',applied:false,goals:[],pipe:[],papers:[],refl:{},learn:{},errors:[],body:[]},settings:{morning:'08:00',evening:'21:00',lang:'fa',theme:'purple',mode:'auto',quietFrom:'22:30',quietTo:'07:00',notify:false,scheduled:true}}
 const KEY='lunar-v1'
 function norm(o:any):State{
   const base:any=o&&typeof o==='object'&&!Array.isArray(o)?o:{}
@@ -91,6 +93,27 @@ function norm(o:any):State{
   s.weights=s.weights.filter((x:any)=>typeof x.kg==='number'&&isFinite(x.kg))
   s.savings=s.savings.filter((x:any)=>+x.target>0)
   s.debts=s.debts.filter((x:any)=>+x.amount>0)
+  s.loans=(Array.isArray(base.loans)?base.loans:[]).filter((x:any)=>x&&typeof x==='object'&&typeof x.title==='string'&&x.title.trim()).map((l:any)=>({
+    id:String(l.id||uid()),
+    title:String(l.title).trim(),
+    lender:String(l.lender||'').trim(),
+    totalAmount:Math.max(0,+l.totalAmount||0),
+    installmentAmount:Math.max(0,+l.installmentAmount||0),
+    totalInstallments:Math.max(1,Math.round(+l.totalInstallments||1)),
+    paidInstallments:Math.max(0,Math.min(Math.max(1,Math.round(+l.totalInstallments||1)),Math.round(+l.paidInstallments||0))),
+    dueDay:Math.min(30,Math.max(1,Math.round(+l.dueDay||1))),
+    nextDueDate:typeof l.nextDueDate==='string'?l.nextDueDate:'',
+    startDate:typeof l.startDate==='string'?l.startDate:'',
+    note:String(l.note||''),
+  }))
+  s.finCats=Array.isArray(base.finCats)
+    ? base.finCats.filter((c:any)=>c&&typeof c==='object'&&typeof c.name==='string'&&c.name.trim()&&(c.kind==='in'||c.kind==='out')).map((c:any)=>({
+        id:String(c.id||uid()),
+        name:String(c.name).trim(),
+        emoji:String(c.emoji||'✨'),
+        kind:c.kind as 'in'|'out',
+      }))
+    : [...DEFAULT_FIN_CATS]
   s.tasks=s.tasks.map((k:any)=>({...k,doneDates:Array.isArray(k.doneDates)?k.doneDates:undefined}))
   return s as State}
 function load():State{try{const r=localStorage.getItem(KEY);if(r)return norm(JSON.parse(r))}catch(e){console.error(e)}return empty}

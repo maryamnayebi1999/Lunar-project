@@ -11,8 +11,26 @@ import { SkinDiary, FavTab, Inspo, Wish, Expiry, MaskTimer, Reorder, rbOf } from
 import { ROYA_PROFILE, AESTHETIC_LIBRARY } from '../profile'
 
 type AiSource = { url: string; title: string }
-type AiProduct = { name: string; brand: string; cat: string; skin: string; actives: string; howto: string }
-type BeautyAiMode = 'product' | 'routine_check' | 'medical_qa'
+type AiProduct = {
+  name: string
+  brand: string
+  cat: string
+  skin: string
+  actives: string
+  howto: string
+  why?: string
+  origin?: string
+  step?: string
+  when?: string
+}
+type AiRoutine = {
+  am: AiProduct[]
+  pm: AiProduct[]
+  weeklyTips: string[]
+  hairTips: string[]
+}
+type BeautyAiMode = 'routine_build' | 'recommend' | 'product' | 'routine_check' | 'medical_qa'
+type OriginPref = 'all' | 'iran' | 'intl'
 
 const SKIN_TYPES = ['چرب (کومدون، منافذ و لک)', 'مختلط', 'چرب', 'مستعد آکنه', 'حساس', 'خشک', 'نرمال']
 const HAIR_STEPS = [
@@ -26,6 +44,18 @@ const MED_CHIPS = [
   'کاهش لک جای جوش (PIH) با ترانکسامیک اسید و نیاسینامید',
   'مراقبت از موهای دکلره و آسیب‌دیده با پوست سر چرب',
   'انتخاب ژل و پروتکل ایمنی تزریق فیلر در نواحی پرخطر',
+]
+const REC_CHIPS = [
+  'سرم برای کاهش لک جای جوش (PIH) و منافذ باز',
+  'سرم کنترل چربی و کومدون سرسیاه (مناسب پوست چرب)',
+  'ضدآفتاب بی‌رنگ و سبک مخصوص پوست چرب و مستعد جوش',
+  'روتین ترمیم موی دکلره و آسیب‌دیده با پوست سر چرب',
+]
+const ROUTINE_CHIPS = [
+  'روتین ضدجوش، کنترل کومدون و منافذ باز',
+  'روتین ضدلک (PIH) و روشن‌کننده ملایم',
+  'روتین اقتصادی داروخانه‌ای ایرانی برای پوست چرب',
+  'روتین شب با رتینول / آداپالن بدون آسیب به سد پوستی',
 ]
 
 export default function Beauty({ sub }: { sub: string }) {
@@ -42,7 +72,8 @@ export default function Beauty({ sub }: { sub: string }) {
   const [sel, setSel] = useState<string | null>(null)
 
   // AI Skin & Beauty state
-  const [aiMode, setAiMode] = useState<BeautyAiMode>('product')
+  const [aiMode, setAiMode] = useState<BeautyAiMode>('routine_build')
+  const [aiOrigin, setAiOrigin] = useState<OriginPref>('all')
   const [aiQuery, setAiQuery] = useState('')
   const [aiSkin, setAiSkin] = useState('چرب (کومدون، منافذ و لک)')
   const [openAes, setOpenAes] = useState<string>(AESTHETIC_LIBRARY[0].id)
@@ -50,8 +81,10 @@ export default function Beauty({ sub }: { sub: string }) {
   const [aiErr, setAiErr] = useState('')
   const [aiAns, setAiAns] = useState('')
   const [aiProd, setAiProd] = useState<AiProduct | null>(null)
+  const [aiRoutine, setAiRoutine] = useState<AiRoutine | null>(null)
+  const [aiRecs, setAiRecs] = useState<AiProduct[]>([])
   const [aiSources, setAiSources] = useState<AiSource[]>([])
-  const [aiAdded, setAiAdded] = useState(false)
+  const [aiAddedKeys, setAiAddedKeys] = useState<Record<string, boolean>>({})
 
   // Inline lookup for edit/add
   const [fillBusy, setFillBusy] = useState(false)
@@ -114,29 +147,33 @@ export default function Beauty({ sub }: { sub: string }) {
       })
   }
 
-  const runBeautyAi = async (modeOverride?: BeautyAiMode, queryOverride?: string) => {
+  const runBeautyAi = async (modeOverride?: BeautyAiMode, queryOverride?: string, originOverride?: OriginPref) => {
     const mode = modeOverride || aiMode
+    const origin = originOverride || aiOrigin
     const qVal = (queryOverride !== undefined ? queryOverride : aiQuery).trim()
-    if (mode !== 'routine_check' && !qVal) {
+    if ((mode === 'product' || mode === 'medical_qa') && !qVal) {
       setAiErr('لطفاً نام محصول یا پرسش پوستی/زیبایی خود را وارد کنید.')
       return
     }
     if (mode === 'routine_check' && s.products.length === 0 && !qVal) {
-      setAiErr('هنوز محصولی در فهرستت ثبت نشده؛ نام محصولاتت را بنویس یا ابتدا محصول اضافه کن.')
+      setAiErr('هنوز محصولی در فهرستت ثبت نشده؛ نام محصولاتت را بنویس یا ابتدا از تب «ساخت روتین» استفاده کن.')
       return
     }
     setAiBusy(true)
     setAiErr('')
     setAiAns('')
     setAiProd(null)
+    setAiRoutine(null)
+    setAiRecs([])
     setAiSources([])
-    setAiAdded(false)
+    setAiAddedKeys({})
     try {
       const r = await fetch('/api/beauty/search', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           mode,
+          origin,
           query: qVal,
           skinType: aiSkin,
           currentProducts: s.products.map((p) => (p.brand ? `${p.brand} ${p.name}` : p.name)).slice(0, 20),
@@ -145,6 +182,8 @@ export default function Beauty({ sub }: { sub: string }) {
       const data = (await r.json().catch(() => ({}))) as {
         answer?: string
         product?: AiProduct | null
+        routine?: AiRoutine | null
+        recommendations?: AiProduct[]
         sources?: AiSource[]
         error?: string
       }
@@ -154,6 +193,8 @@ export default function Beauty({ sub }: { sub: string }) {
       }
       setAiAns(data.answer || '')
       setAiProd(data.product || null)
+      setAiRoutine(data.routine || null)
+      setAiRecs(Array.isArray(data.recommendations) ? data.recommendations : [])
       setAiSources(Array.isArray(data.sources) ? data.sources : [])
       blip(660)
     } catch {
@@ -204,28 +245,73 @@ export default function Beauty({ sub }: { sub: string }) {
     }
   }
 
-  const addAiProductToShelf = (p: AiProduct) => {
-    const id = uid()
-    set((x) => ({
-      ...x,
-      products: [
-        ...x.products,
-        {
+  const addAiProductToShelf = (p: AiProduct, addToRoutine?: 'am' | 'pm', keyOverride?: string) => {
+    const key = keyOverride || p.name
+    set((x) => {
+      const existing = x.products.find(
+        (k) => k.name.trim().toLowerCase() === p.name.trim().toLowerCase()
+      )
+      const id = existing ? existing.id : uid()
+      const products = existing
+        ? x.products
+        : [
+            ...x.products,
+            {
+              id,
+              name: p.name,
+              brand: p.brand,
+              cat: p.cat,
+              skin: p.skin || aiSkin,
+              actives: p.actives,
+              howto: p.howto,
+              fav: false,
+              notes: p.why || aiAns || '',
+            },
+          ]
+      const routines = addToRoutine
+        ? x.routines.map((r) =>
+            r.id === addToRoutine && !r.items.includes(id) ? { ...r, items: [...r.items, id] } : r
+          )
+        : x.routines
+      return { ...x, products, routines }
+    })
+    setAiAddedKeys((prev) => ({ ...prev, [key]: true }))
+    blip(780)
+  }
+
+  const applyWholeRoutine = (rt: AiRoutine) => {
+    set((x) => {
+      const products = [...x.products]
+      const amIds: string[] = []
+      const pmIds: string[] = []
+      const ensure = (p: AiProduct) => {
+        const hit = products.find((k) => k.name.trim().toLowerCase() === p.name.trim().toLowerCase())
+        if (hit) return hit.id
+        const id = uid()
+        products.push({
           id,
           name: p.name,
           brand: p.brand,
           cat: p.cat,
-          skin: p.skin,
+          skin: p.skin || aiSkin,
           actives: p.actives,
           howto: p.howto,
           fav: false,
-          notes: aiAns,
-        },
-      ],
-    }))
-    setAiAdded(true)
-    setSel(id)
-    blip(780)
+          notes: p.why || '',
+        })
+        return id
+      }
+      for (const p of rt.am) amIds.push(ensure(p))
+      for (const p of rt.pm) pmIds.push(ensure(p))
+      const routines = x.routines.map((r) => {
+        if (r.id === 'am') return { ...r, items: Array.from(new Set([...r.items, ...amIds])) }
+        if (r.id === 'pm') return { ...r, items: Array.from(new Set([...r.items, ...pmIds])) }
+        return r
+      })
+      return { ...x, products, routines }
+    })
+    setAiAddedKeys((prev) => ({ ...prev, __whole__: true }))
+    blip(820)
     confetti()
   }
 
@@ -344,11 +430,11 @@ export default function Beauty({ sub }: { sub: string }) {
           <h2>مراقبت پوست و زیبایی</h2>
           <p>محصولات پوستی‌ات را با AI و منابع علمی وب بررسی کن، تداخل مواد فعال را چک کن و پرسش‌های پزشکی‌زیبایی بپرس.</p>
           <div className="row">
-            <button type="button" className="art-hero-btn pri" onClick={() => { setAiMode('product'); setTab('ai') }}>
-              ✨ دستیار پوست و AI
+            <button type="button" className="art-hero-btn pri" onClick={() => { setAiMode('routine_build'); setTab('ai') }}>
+              ✨ ساخت روتین با AI
             </button>
-            <button type="button" className="art-hero-btn" onClick={() => { setAiMode('routine_check'); setTab('ai') }}>
-              🧪 بررسی تداخل روتین
+            <button type="button" className="art-hero-btn" onClick={() => { setAiMode('recommend'); setTab('ai') }}>
+              💎 پیشنهاد سرم و محصول
             </button>
           </div>
         </div>
@@ -383,7 +469,21 @@ export default function Beauty({ sub }: { sub: string }) {
 
       {tab === 'ai' && (
         <div className="b-ai">
-          <div className="b-ai-modes">
+          <div className="b-ai-modes" style={{ flexWrap: 'wrap' }}>
+            <button
+              type="button"
+              className={aiMode === 'routine_build' ? 'on' : ''}
+              onClick={() => { setAiMode('routine_build'); setAiErr('') }}
+            >
+              ✨ ساخت روتین کامل
+            </button>
+            <button
+              type="button"
+              className={aiMode === 'recommend' ? 'on' : ''}
+              onClick={() => { setAiMode('recommend'); setAiErr('') }}
+            >
+              💎 پیشنهاد سرم و محصول
+            </button>
             <button
               type="button"
               className={aiMode === 'product' ? 'on' : ''}
@@ -421,6 +521,28 @@ export default function Beauty({ sub }: { sub: string }) {
             ))}
           </div>
 
+          {(aiMode === 'routine_build' || aiMode === 'recommend' || aiMode === 'product') && (
+            <div className="b-ai-skin">
+              <small className="muted">برندها:</small>
+              {(
+                [
+                  ['all', 'ترکیبی (ایرانی + خارجی)'],
+                  ['iran', '🇮🇷 ایرانی و داروخانه‌ای'],
+                  ['intl', '🌍 خارجی (کره‌ای/اروپایی)'],
+                ] as const
+              ).map(([k, lbl]) => (
+                <button
+                  key={k}
+                  type="button"
+                  className={aiOrigin === k ? 'on' : ''}
+                  onClick={() => setAiOrigin(k)}
+                >
+                  {lbl}
+                </button>
+              ))}
+            </div>
+          )}
+
           <form
             className="b-ai-form"
             onSubmit={(e) => {
@@ -447,23 +569,65 @@ export default function Beauty({ sub }: { sub: string }) {
                 value={aiQuery}
                 onChange={(e) => setAiQuery(e.target.value)}
                 placeholder={
-                  aiMode === 'product'
-                    ? 'نام کامل و برند محصول (مثلاً ضدآفتاب بیوتی آو جوسان، مرطوب‌کننده PDRN مدیکیوب)…'
-                    : 'پرسش پوستی، مو، زیبایی یا پزشکی تزریق خودت را بنویس…'
+                  aiMode === 'routine_build'
+                    ? 'هدف روتین (اختیاری — مثلاً کنترل کومدون و جای لک یا روتین اقتصادی ایرانی)…'
+                    : aiMode === 'recommend'
+                      ? 'دنبال چه سرم یا محصولی هستی؟ (مثلاً سرم ضدلک و منافذ باز یا مراقبت موی دکلره)…'
+                      : aiMode === 'product'
+                        ? 'نام محصول ایرانی یا خارجی (مثلاً ضدآفتاب لافارر، سرم نیاسینامید آنوآ)…'
+                        : 'پرسش پوستی، مو، زیبایی یا پزشکی تزریق خودت را بنویس…'
                 }
                 enterKeyHint="search"
               />
             )}
             <button type="submit" className="pbig" disabled={aiBusy}>
               {aiBusy
-                ? '⏳ در حال جست‌وجوی منابع علمی…'
-                : aiMode === 'routine_check'
-                  ? '🧪 تحلیل علمی روتین من'
-                  : aiMode === 'product'
-                    ? '🔎 جست‌وجو و تحلیل محصول'
-                    : '🩺 پرسش از منابع علمی'}
+                ? '⏳ در حال طراحی و تحلیل علمی…'
+                : aiMode === 'routine_build'
+                  ? '✨ ساخت روتین صبح و شب'
+                  : aiMode === 'recommend'
+                    ? '💎 پیشنهاد سرم و محصول'
+                    : aiMode === 'routine_check'
+                      ? '🧪 تحلیل علمی روتین من'
+                      : aiMode === 'product'
+                        ? '🔎 جست‌وجو و تحلیل محصول'
+                        : '🩺 پرسش از منابع علمی'}
             </button>
           </form>
+
+          {aiMode === 'routine_build' && (
+            <div className="qchips">
+              {ROUTINE_CHIPS.map((ch) => (
+                <button
+                  key={ch}
+                  type="button"
+                  onClick={() => {
+                    setAiQuery(ch)
+                    void runBeautyAi('routine_build', ch)
+                  }}
+                >
+                  {ch}
+                </button>
+              ))}
+            </div>
+          )}
+
+          {aiMode === 'recommend' && (
+            <div className="qchips">
+              {REC_CHIPS.map((ch) => (
+                <button
+                  key={ch}
+                  type="button"
+                  onClick={() => {
+                    setAiQuery(ch)
+                    void runBeautyAi('recommend', ch)
+                  }}
+                >
+                  {ch}
+                </button>
+              ))}
+            </div>
+          )}
 
           {aiMode === 'medical_qa' && (
             <div className="qchips">
@@ -485,14 +649,14 @@ export default function Beauty({ sub }: { sub: string }) {
           {aiBusy && (
             <div className="aid-loading">
               <i className="aid-orb" />
-              <span>در حال جست‌وجوی وب در منابع معتبر علمی و مشخصات محصولات…</span>
+              <span>در حال بررسی ترکیبات فعال، دسترسی ایران و ساخت پیشنهاد شخصی…</span>
             </div>
           )}
 
           {aiErr && (
             <div className="aid-err">
               <span>⚠️ {aiErr}</span>
-              {aiMode === 'product' && aiQuery.trim() && (
+              {(aiMode === 'product' || aiMode === 'recommend') && aiQuery.trim() && (
                 <button
                   type="button"
                   className="aid-err-btn"
@@ -503,55 +667,130 @@ export default function Beauty({ sub }: { sub: string }) {
                       const r = await fetch('/api/beauty/web', {
                         method: 'POST',
                         headers: { 'Content-Type': 'application/json' },
-                        body: JSON.stringify({ query: aiQuery.trim() }),
+                        body: JSON.stringify({ query: aiQuery.trim(), origin: aiOrigin }),
                       })
                       const d = (await r.json().catch(() => ({}))) as {
-                        items?: Array<{ name: string; brand: string; cat: string; skin: string; actives: string; howto: string; url?: string }>
+                        items?: Array<{ name: string; brand: string; cat: string; skin: string; actives: string; howto: string; url?: string; origin?: string }>
                         error?: string
                       }
                       if (!r.ok || !d.items?.length) {
-                        setAiErr(d.error || 'محصولی در پایگاه دادهٔ آزاد پیدا نشد.')
+                        setAiErr(d.error || 'محصولی در پایگاه داده پیدا نشد.')
                       } else {
-                        const first = d.items[0]
-                        setAiProd({
-                          name: first.name,
-                          brand: first.brand,
-                          cat: first.cat,
-                          skin: aiSkin,
-                          actives: first.actives,
-                          howto: first.howto,
-                        })
-                        setAiAns('این اطلاعات به‌صورت زنده از پایگاه دادهٔ آزاد Open Beauty Facts دریافت شده است.')
+                        setAiRecs(d.items.slice(0, 6))
+                        setAiAns('این محصولات از بانک تخصصی برندهای ایرانی و بین‌المللی دریافت شده‌اند.')
                         setAiSources(d.items.filter((x) => x.url).map((x) => ({ url: x.url!, title: x.name })))
                         blip(680)
                       }
                     } catch {
-                      setAiErr('اتصال به پایگاه دادهٔ آزاد برقرار نشد.')
+                      setAiErr('اتصال به پایگاه داده برقرار نشد.')
                     } finally {
                       setAiBusy(false)
                     }
                   }}
                 >
-                  🌐 جست‌وجوی مستقیم محصول در وب
+                  🌐 جست‌وجوی سریع در بانک محصولات ایرانی و خارجی
                 </button>
+              )}
+            </div>
+          )}
+
+          {aiAns && (
+            <div className="b-ai-ans">
+              <b>
+                {aiMode === 'routine_build'
+                  ? '✨ منطق روتین پیشنهادی'
+                  : aiMode === 'recommend'
+                    ? '💎 جمع‌بندی ترکیبات پیشنهادی'
+                    : aiMode === 'routine_check'
+                      ? '🧪 نتیجهٔ تحلیل روتین'
+                      : aiMode === 'product'
+                        ? '✨ بررسی علمی محصول'
+                        : '🩺 پاسخ علمی'}
+              </b>
+              <p>{aiAns}</p>
+            </div>
+          )}
+
+          {aiRoutine && (
+            <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+              <div className="row" style={{ justifyContent: 'space-between', alignItems: 'center' }}>
+                <h3 style={{ margin: 0 }}>✨ روتین کامل پیشنهادی (صبح و شب)</h3>
+                <button
+                  type="button"
+                  className={'aid-add' + (aiAddedKeys.__whole__ ? ' done' : '')}
+                  disabled={aiAddedKeys.__whole__}
+                  onClick={() => applyWholeRoutine(aiRoutine)}
+                >
+                  {aiAddedKeys.__whole__ ? '✓ کل روتین اضافه شد' : '＋ افزودن همه به روتین صبح و شب'}
+                </button>
+              </div>
+              {(['am', 'pm'] as const).map((slot) => (
+                <div key={slot} style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                  <h4 style={{ margin: '4px 0 0' }}>{slot === 'am' ? '☀️ روتین صبح (AM)' : '🌙 روتین شب (PM)'}</h4>
+                  {aiRoutine[slot].map((item, idx) => {
+                    const k = `${slot}:${idx}:${item.name}`
+                    return (
+                      <div className="b-ai-pcard" key={k}>
+                        <div className="row" style={{ justifyContent: 'space-between', gap: 8 }}>
+                          <div>
+                            <small className="muted">
+                              {[item.step, item.origin === 'iran' ? '🇮🇷 ایرانی' : item.origin === 'intl' ? '🌍 خارجی' : ''].filter(Boolean).join(' · ')}
+                            </small>
+                            <h4 style={{ margin: '2px 0' }}>{item.name}</h4>
+                            <small className="muted">{[item.brand, item.cat].filter(Boolean).join(' · ')}</small>
+                          </div>
+                          <button
+                            type="button"
+                            className={'aid-add' + (aiAddedKeys[k] ? ' done' : '')}
+                            disabled={aiAddedKeys[k]}
+                            onClick={() => addAiProductToShelf(item, slot, k)}
+                          >
+                            {aiAddedKeys[k] ? '✓ اضافه شد' : `＋ ${slot === 'am' ? 'روتین صبح' : 'روتین شب'}`}
+                          </button>
+                        </div>
+                        {item.actives && <div className="b-ai-kv"><b>مواد فعال:</b> <span>{item.actives}</span></div>}
+                        {item.howto && <div className="b-ai-kv"><b>طرز مصرف:</b> <span>{item.howto}</span></div>}
+                        {item.why && <div className="b-ai-kv"><b>چرا مناسب است:</b> <span>{item.why}</span></div>}
+                      </div>
+                    )
+                  })}
+                </div>
+              ))}
+              {aiRoutine.weeklyTips.length > 0 && (
+                <div className="b-ai-kv">
+                  <b>⚠️ نکات ایمنی و فاصله‌گذاری اکتیوها:</b>
+                  <ul style={{ margin: '6px 0 0', paddingInlineStart: 18 }}>
+                    {aiRoutine.weeklyTips.map((t, i) => <li key={i}>{t}</li>)}
+                  </ul>
+                </div>
+              )}
+              {aiRoutine.hairTips.length > 0 && (
+                <div className="b-ai-kv">
+                  <b>💇‍♀️ مراقبت موی دکلره و پوست سر چرب:</b>
+                  <ul style={{ margin: '6px 0 0', paddingInlineStart: 18 }}>
+                    {aiRoutine.hairTips.map((t, i) => <li key={i}>{t}</li>)}
+                  </ul>
+                </div>
               )}
             </div>
           )}
 
           {aiProd && (
             <div className="b-ai-pcard">
-              <div className="row">
+              <div className="row" style={{ justifyContent: 'space-between', gap: 8 }}>
                 <div>
                   <h4>{aiProd.name}</h4>
-                  <small className="muted">{[aiProd.brand, aiProd.cat, aiProd.skin].filter(Boolean).join(' · ')}</small>
+                  <small className="muted">
+                    {[aiProd.brand, aiProd.cat, aiProd.origin === 'iran' ? '🇮🇷 ایرانی' : aiProd.origin === 'intl' ? '🌍 خارجی' : '', aiProd.skin].filter(Boolean).join(' · ')}
+                  </small>
                 </div>
                 <button
                   type="button"
-                  className={'aid-add' + (aiAdded ? ' done' : '')}
-                  disabled={aiAdded}
+                  className={'aid-add' + (aiAddedKeys[aiProd.name] ? ' done' : '')}
+                  disabled={aiAddedKeys[aiProd.name]}
                   onClick={() => addAiProductToShelf(aiProd)}
                 >
-                  {aiAdded ? '✓ به قفسه اضافه شد' : '＋ افزودن به محصولاتم'}
+                  {aiAddedKeys[aiProd.name] ? '✓ به قفسه اضافه شد' : '＋ افزودن به محصولاتم'}
                 </button>
               </div>
               {aiProd.actives && (
@@ -567,10 +806,45 @@ export default function Beauty({ sub }: { sub: string }) {
             </div>
           )}
 
-          {aiAns && (
-            <div className="b-ai-ans">
-              <b>{aiMode === 'routine_check' ? '🧪 نتیجهٔ تحلیل روتین' : aiMode === 'product' ? '✨ بررسی علمی محصول' : '🩺 پاسخ علمی'}</b>
-              <p>{aiAns}</p>
+          {aiRecs.length > 0 && (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+              <h4 style={{ margin: '4px 0 0' }}>
+                {aiMode === 'product' ? '🔄 گزینه‌های مشابه در دسترس' : '💎 سرم‌ها و محصولات پیشنهادی'}
+              </h4>
+              {aiRecs.map((rec, idx) => {
+                const k = `rec:${idx}:${rec.name}`
+                return (
+                  <div className="b-ai-pcard" key={k}>
+                    <div className="row" style={{ justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
+                      <div style={{ flex: 1, minWidth: 160 }}>
+                        <h4>{rec.name}</h4>
+                        <small className="muted">
+                          {[
+                            rec.brand,
+                            rec.cat,
+                            rec.origin === 'iran' ? '🇮🇷 ایرانی' : rec.origin === 'intl' ? '🌍 خارجی' : '',
+                          ].filter(Boolean).join(' · ')}
+                        </small>
+                      </div>
+                      <div className="row" style={{ gap: 6 }}>
+                        <button
+                          type="button"
+                          className={'aid-add' + (aiAddedKeys[k] ? ' done' : '')}
+                          disabled={aiAddedKeys[k]}
+                          onClick={() => addAiProductToShelf(rec, undefined, k)}
+                        >
+                          {aiAddedKeys[k] ? '✓ ثبت شد' : '＋ قفسه'}
+                        </button>
+                        <button type="button" className="mini" onClick={() => addAiProductToShelf(rec, 'am', k)}>+ صبح</button>
+                        <button type="button" className="mini" onClick={() => addAiProductToShelf(rec, 'pm', k)}>+ شب</button>
+                      </div>
+                    </div>
+                    {rec.actives && <div className="b-ai-kv"><b>مواد فعال:</b> <span>{rec.actives}</span></div>}
+                    {rec.why && <div className="b-ai-kv"><b>چرا مناسب است:</b> <span>{rec.why}</span></div>}
+                    {rec.howto && <div className="b-ai-kv"><b>طرز مصرف:</b> <span>{rec.howto}</span></div>}
+                  </div>
+                )
+              })}
             </div>
           )}
 
@@ -588,7 +862,7 @@ export default function Beauty({ sub }: { sub: string }) {
           )}
 
           <small className="b-ai-disc">
-            ℹ️ اطلاعات این بخش از منابع وب و برای آگاهی عمومی است و جایگزین ویزیت یا تجویز پزشک متخصص پوست نیست.
+            ℹ️ اطلاعات این بخش از منابع علمی و برای آگاهی عمومی است و جایگزین ویزیت یا تجویز پزشک متخصص پوست نیست.
           </small>
         </div>
       )}

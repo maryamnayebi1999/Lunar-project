@@ -17,6 +17,11 @@ import {
   isMostlyEnglish,
   quickDictTranslateFaToEn,
 } from './src/translate.ts'
+import {
+  BEAUTY_ORIGIN_LABEL,
+  isForbiddenBrand,
+  searchBeautyCatalog,
+} from './src/beautyCatalog.ts'
 
 const __filename = fileURLToPath(import.meta.url)
 const __dirname = path.dirname(__filename)
@@ -34,6 +39,47 @@ function getAiClient(): GoogleGenAI | null {
     apiKey: apiKey.trim(),
     httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
   })
+}
+
+const FAST_MODEL = 'gemini-3.5-flash-lite'
+
+async function runAiInteraction(
+  ai: GoogleGenAI,
+  params: {
+    input: unknown
+    system_instruction?: string
+    response_format?: Record<string, unknown>
+  },
+  timeoutMs = 18000
+): Promise<{ output_text?: string; steps?: unknown[] }> {
+  const exec = (model: string) => {
+    const req: Record<string, unknown> = {
+      model,
+      input: params.input,
+      store: false,
+    }
+    if (params.system_instruction) req.system_instruction = params.system_instruction
+    if (params.response_format) req.response_format = params.response_format
+    return Promise.race([
+      ai.interactions.create(req as never) as Promise<{ output_text?: string; steps?: unknown[] }>,
+      new Promise<never>((_, reject) =>
+        setTimeout(() => reject(new Error(`AI timeout after ${timeoutMs}ms`)), timeoutMs)
+      ),
+    ])
+  }
+
+  try {
+    return await exec(FAST_MODEL)
+  } catch (err) {
+    const msg = (err as Error)?.message || String(err)
+    const status = (err as { status?: number })?.status
+    if (status === 401 || status === 403 || /API_KEY_INVALID|PERMISSION_DENIED/i.test(msg)) {
+      throw err
+    }
+    // Brief single retry on transient timeout/429/5xx
+    await new Promise((r) => setTimeout(r, 700))
+    return await exec(FAST_MODEL)
+  }
 }
 
 const MOON_ACTION_SCHEMA = {
@@ -162,41 +208,34 @@ app.post('/api/moon/chat', async (req, res) => {
       ? (req.body.context as Record<string, unknown>)
       : {}
 
-  const inputBlocks = [
-    ...history.map((turn) => ({
-      type: turn.r === 'u' ? 'user_input' : 'model_output',
-      content: [{ type: 'text', text: turn.t }],
-    })),
-    {
-      type: 'user_input',
-      content: [{ type: 'text', text: message }],
-    },
-  ]
+  const historyText = history.length
+    ? 'تاریخچهٔ گفتگو:\n' +
+      history.map((turn) => `${turn.r === 'u' ? 'کاربر' : 'دستیار ماه'}: ${turn.t}`).join('\n') +
+      '\n\n'
+    : ''
+  const combinedInput = `${historyText}پیام فعلی کاربر:\n${message}`
 
   try {
-    const interaction = await ai.interactions.create({
-      model: 'gemini-helium',
-      input: inputBlocks as never,
-      system_instruction: buildSystemInstruction(context),
-      generation_config: {
-        thinking_level: 'low',
+    const interaction = await runAiInteraction(
+      ai,
+      {
+        input: combinedInput,
+        system_instruction: buildSystemInstruction(context),
+        response_format: {
+          type: 'text',
+          mime_type: 'application/json',
+          schema: MOON_ACTION_SCHEMA,
+        },
       },
-      response_format: {
-        type: 'text',
-        mime_type: 'application/json',
-        schema: MOON_ACTION_SCHEMA,
-      },
-      store: false,
-    })
+      18000
+    )
 
     const rawText = interaction.output_text?.trim() || ''
     let parsed: { reply: string; items?: string[]; actions?: unknown[] }
-    try {
-      parsed = JSON.parse(rawText)
-      if (!parsed || typeof parsed.reply !== 'string') {
-        parsed = { reply: rawText || 'پاسخی دریافت نشد.' }
-      }
-    } catch {
+    const extracted = extractJsonObject(rawText)
+    if (extracted && typeof extracted.reply === 'string') {
+      parsed = extracted as { reply: string; items?: string[]; actions?: unknown[] }
+    } else {
       parsed = { reply: rawText || 'پاسخی دریافت نشد.' }
     }
 
@@ -214,7 +253,9 @@ app.post('/api/moon/chat', async (req, res) => {
     if (status === 401 || status === 403 || /API_KEY_INVALID|PERMISSION_DENIED/i.test(e?.message || '')) {
       msg = 'کلید API معتبر نیست یا دسترسی ندارد. لطفاً کلید را در Settings > Secrets بررسی کنید.'
     } else if (status === 429 || /RESOURCE_EXHAUSTED/i.test(e?.message || '')) {
-      msg = 'سهمیهٔ فعلی هوش مصنوعی پر شده است. کمی بعد دوباره امتحان کنید یا کلید با صورتحساب فعال انتخاب کنید.'
+      msg = 'سهمیهٔ فعلی هوش مصنوعی پر شده است. کمی بعد دوباره امتحان کنید.'
+    } else if (/timeout/i.test(e?.message || '')) {
+      msg = 'پاسخ‌دهی هوش مصنوعی طولانی شد. لطفاً یک بار دیگر ارسال کنید.'
     }
     console.error('[Moon AI error]', status, e?.message || err)
     res.status(status).json({ error: msg })
@@ -243,13 +284,14 @@ app.post('/api/moon/brief', async (req, res) => {
       : 'یک مرور شبانه کوتاه و مهربان بر اساس کارهای امروز، تمرکز، آب و استراحتم بنویس: قدردانی از پیشرفت امروز و یک پیشنهاد آرام برای فردا.'
 
   try {
-    const interaction = await ai.interactions.create({
-      model: 'gemini-helium',
-      input: prompt,
-      system_instruction: buildSystemInstruction(context),
-      generation_config: { thinking_level: 'low' },
-      store: false,
-    })
+    const interaction = await runAiInteraction(
+      ai,
+      {
+        input: prompt,
+        system_instruction: buildSystemInstruction(context),
+      },
+      16000
+    )
     res.json({ text: interaction.output_text?.trim() || '' })
   } catch (err: unknown) {
     const e = err as { status?: number; message?: string }
@@ -385,15 +427,15 @@ app.post('/api/discover', async (req, res) => {
 }`
 
   try {
-    const interaction = await ai.interactions.create({
-      model: 'gemini-helium',
-      input: prompt,
-      system_instruction:
-        'تو کیوریتور حرفه‌ای کتاب‌های ترجمه‌شده به فارسی، سینما، سریال و انیمیشن هستی. حتماً با جست‌وجوی واقعی اینترنت (شامل منابع فارسی مانند ویکی‌پدیای فارسی، طاقچه، فیدیبو، گودریدز و IMDb) فقط آثار واقعی و معتبر را معرفی کن. برای کتاب‌های ترجمه‌شده فقط آثاری را پیشنهاد بده که ترجمهٔ فارسی آن‌ها واقعاً منتشر شده است و نام مترجم/ناشر واقعی را ذکر کن.',
-      tools: [{ type: 'google_search' }],
-      generation_config: { thinking_level: 'low' },
-      store: false,
-    })
+    const interaction = await runAiInteraction(
+      ai,
+      {
+        input: prompt,
+        system_instruction:
+          'تو کیوریتور حرفه‌ای کتاب‌های ترجمه‌شده به فارسی، سینما، سریال و انیمیشن هستی. فقط آثار واقعی و معتبر را معرفی کن و نام مترجم/ناشر شناخته‌شده را بنویس. خروجی فقط شیء JSON معتبر باشد.',
+      },
+      20000
+    )
 
     const sources = extractCitations(interaction)
     const parsed = extractJsonObject(interaction.output_text || '')
@@ -433,67 +475,195 @@ app.post('/api/beauty/search', async (req, res) => {
   const ai = getAiClient()
   if (!ai) {
     res.status(503).json({
-      error: 'کلید هوش مصنوعی (GEMINI_API_KEY) تنظیم نشده است. برای جست‌وجوی هوشمند محصولات پوستی و اطلاعات پزشکی/زیبایی کلید را در Settings > Secrets تنظیم کنید.',
+      error: 'کلید هوش مصنوعی (GEMINI_API_KEY) تنظیم نشده است. برای جست‌وجوی هوشمند محصولات پوستی و ساخت روتین، کلید را در Settings > Secrets تنظیم کنید.',
       code: 'MISSING_KEY',
     })
     return
   }
 
   const query = sanitizeText(req.body?.query, 500)
-  const skinType = sanitizeText(req.body?.skinType, 60)
+  const skinType = sanitizeText(req.body?.skinType, 80) || 'چرب (کومدون، منافذ و لک)'
   const modeRaw = sanitizeText(req.body?.mode, 24)
-  const mode = ['product', 'routine_check', 'medical_qa'].includes(modeRaw) ? modeRaw : 'product'
+  const mode = ['product', 'routine_build', 'recommend', 'routine_check', 'medical_qa'].includes(modeRaw)
+    ? modeRaw
+    : 'product'
+  const originRaw = sanitizeText(req.body?.origin, 16)
+  const origin: 'all' | 'iran' | 'intl' =
+    originRaw === 'iran' ? 'iran' : originRaw === 'intl' ? 'intl' : 'all'
   const currentProducts = Array.isArray(req.body?.currentProducts)
-    ? req.body.currentProducts.filter((x: unknown): x is string => typeof x === 'string').map((x: string) => x.trim().slice(0, 80)).filter(Boolean).slice(0, 20)
+    ? req.body.currentProducts
+        .filter((x: unknown): x is string => typeof x === 'string')
+        .map((x: string) => x.trim().slice(0, 80))
+        .filter(Boolean)
+        .slice(0, 20)
     : []
 
-  if (!query && mode !== 'routine_check') {
+  if (!query && mode !== 'routine_check' && mode !== 'routine_build' && mode !== 'recommend') {
     res.status(400).json({ error: 'لطفاً نام محصول یا پرسش خود را وارد کنید.' })
     return
   }
 
-  const prompt =
-    mode === 'routine_check'
-      ? `این فهرست محصولات پوستی کاربر را با جست‌وجوی علمی بررسی کن:\nمحصولات: ${currentProducts.join('، ') || query}\nنوع پوست: ${skinType || 'نامشخص'}\nبه فارسی روشن و ساختاریافته توضیح بده:\n۱) ترتیب صحیح استفاده در روتین صبح و شب\n۲) تداخل‌های احتمالی مواد فعال (مثل رتینول، اسیدها، ویتامین C، بنزوئیل پراکسید)\n۳) نکات مهم ایمنی مثل ضدآفتاب و شروع تدریجی\n۴) جایگزین یا کمبود مهم در روتین (اگر هست).`
-      : mode === 'medical_qa'
-        ? `با جست‌وجوی منابع علمی و معتبر پزشکی/پوستی به این پرسش به زبان فارسی روان، دقیق و کاربردی پاسخ بده:\n«${query}»\nنوع پوست/زمینه: ${skinType || 'عمومی'}\nدر پایان یک تذکر کوتاه علمی بیاور که این اطلاعات جایگزین ویزیت پزشک متخصص نیست.`
-        : `با جست‌وجوی دقیق اینترنت، اطلاعات واقعی این محصول پوستی/زیبایی را پیدا کن:\n«${query}» (نوع پوست کاربر: ${skinType || 'عمومی'})\nفقط یک شیء JSON معتبر بدون متن اضافه برگردان:\n{\n  "answer": "تحلیل کوتاه، علمی و کاربردی فارسی دربارهٔ کارایی محصول، مناسب بودن برای پوست کاربر و احتیاط‌ها (۳ تا ۵ جمله)",\n  "product": {\n    "name": "نام کامل و دقیق محصول",\n    "brand": "برند",\n    "cat": "دسته مثل سرم، ضدآفتاب، مرطوب‌کننده، شوینده، تونر",\n    "skin": "نوع پوست مناسب",\n    "actives": "مواد فعال اصلی با درصد در صورت ذکر معتبر",\n    "howto": "طرز استفاده و زمان صبح یا شب + تداخل مهم"\n  }\n}`
+  const originHint =
+    origin === 'iran'
+      ? 'فقط محصولات برندهای معتبر ایرانی و داروخانه‌ای ایران (مثل لافارر، پرایم، سینره، آردن، هیدرودرم، دیپ سنس، مای، ویتالایر، ژنوبایوتیک، درماسیف، درمالیفت، ساین اسکین، فولیکا، سریتا) پیشنهاد بده.'
+      : origin === 'intl'
+        ? 'محصولات برندهای معتبر بین‌المللی که در بازار ایران پیدا می‌شوند (مثل Beauty of Joseon, Anua, COSRX, SKIN1004, Medicube, CeraVe, La Roche-Posay, Bioderma, SVR, ISDIN, Neutrogena) پیشنهاد بده.'
+        : 'ترکیب هوشمندانه از برندهای معتبر ایرانی داروخانه‌ای (لافارر، پرایم، ویتالایر، سینره، آردن، هیدرودرم، فولیکا، سریتا) و برندهای کره‌ای/اروپایی در دسترس در ایران پیشنهاد بده.'
+
+  const catalogRefs = searchBeautyCatalog(query || skinType, origin, 8)
+    .map((p) => `- ${p.name} [${p.brand}, ${BEAUTY_ORIGIN_LABEL[p.origin]}] | دسته: ${p.cat} | مواد فعال: ${p.actives}`)
+    .join('\n')
+
+  const sysInstruction = `تو دستیار علمی درماتولوژی، اسکین‌کر، مراقبت مو و پزشکی زیبایی برای دکتر رویا (پزشک عمومی در ایران) هستی.
+قوانین قطعی:
+- همیشه به زبان فارسی روان، دقیق، علمی و کاربردی پاسخ بده.
+- پروفایل پوستی و موی رویا: پوست چرب با کومدون، منافذ باز، جوش فک/گونه و جای لک (PIH)؛ موهای دکلره و آسیب‌دیده با پوست سر چرب.
+- هرگز و تحت هیچ شرایطی محصولات برند The Ordinary (دی اوردینری) را پیشنهاد نده!
+- هرگز خرید تکراری از محصولات فعلی کاربر (${currentProducts.join('، ') || 'خالی'}) پیشنهاد نده (مگر در توضیح روتین فعلی خودش).
+- ${originHint}
+- هیچ ادعای قطعی درمانی بدون پشتوانه مطرح نکن.`
+
+  const sanitizeProd = (raw: unknown) => {
+    const p = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>
+    const name = String(p.name || '').trim()
+    const brand = String(p.brand || '').trim()
+    if (!name || isForbiddenBrand(`${name} ${brand}`)) return null
+    return {
+      name,
+      brand,
+      cat: String(p.cat || '').trim(),
+      skin: String(p.skin || skinType).trim(),
+      actives: String(p.actives || '').trim(),
+      howto: String(p.howto || '').trim(),
+      why: String(p.why || '').trim(),
+      origin: String(p.origin || '').trim() === 'iran' ? 'iran' : String(p.origin || '').trim() === 'intl' ? 'intl' : '',
+      step: String(p.step || '').trim(),
+      when: String(p.when || '').trim(),
+    }
+  }
 
   try {
-    const interaction = await ai.interactions.create({
-      model: 'gemini-helium',
-      input: prompt,
-      system_instruction:
-        'تو دستیار علمی درماتولوژی، اسکین‌کر، مراقبت مو و پزشکی زیبایی (دارک آکادمیا بالینی) برای دکتر رویا هستی. با جست‌وجوی منابع معتبر وب (مثل PubMed, DermNet, AAD و مشخصات رسمی برندها) به زبان فارسی دقیق، علمی و کاربردی پاسخ بده. زمینهٔ کاربر: پوست چرب با کومدون، منافذ باز، جوش فک/گونه و PIH؛ موهای دکلره/آسیب‌دیده با پوست سر چرب؛ هیچ محصولی از برند The Ordinary یا خرید تکراری پیشنهاد نده و دسترسی واقعی در ایران را لحاظ کن. هیچ ادعای قطعی درمانی بدون پشتوانه مطرح نکن.',
-      tools: [{ type: 'google_search' }],
-      generation_config: { thinking_level: 'low' },
-      store: false,
-    })
+    if (mode === 'routine_build') {
+      const prompt = `یک روتین پوستی کامل صبح (AM) و شب (PM) دقیق، علمی و کاربردی بساز.
+نوع پوست: ${skinType}
+دغدغه / خواستهٔ کاربر: ${query || 'کنترل چربی و کومدون، کاهش جوش فک و گونه، بهبود جای لک (PIH) و منافذ باز'}
+محصولات موجود در قفسه کاربر (در صورت مناسب بودن می‌توانی از آن‌ها هم بهره ببری): ${currentProducts.join('، ') || 'ندارد'}
+${catalogRefs ? `\nنمونه محصولات واقعی در دسترس برای الهام:\n${catalogRefs}\n` : ''}
+فقط یک شیء JSON معتبر با ساختار زیر برگردان:
+{
+  "answer": "جمع‌بندی علمی روتین و منطق چیدمان (۲ تا ۳ جمله فارسی)",
+  "routine": {
+    "am": [
+      { "step": "۱. شوینده", "name": "نام دقیق محصول", "brand": "برند", "origin": "iran یا intl", "cat": "شوینده", "actives": "مواد فعال کلیدی", "howto": "نحوه مصرف دقیق", "why": "چرا برای این پوست عالی است" }
+    ],
+    "pm": [
+      { "step": "۱. پاک‌کننده اول", "name": "نام دقیق محصول", "brand": "برند", "origin": "iran یا intl", "cat": "پاک‌کننده", "actives": "مواد فعال کلیدی", "howto": "نحوه مصرف و دفعات در هفته", "why": "دلیل انتخاب" }
+    ],
+    "weeklyTips": ["نکته ایمنی و فاصله‌گذاری اکتیوها (مثل رتینول/BHA/آزلائیک)"],
+    "hairTips": ["نکته کوتاه مراقبت از پوست سر چرب و ساقهٔ دکلره"]
+  }
+}
+در روتین صبح ۴ تا ۵ قدم (شوینده، سرم، مرطوب‌کننده، ضدآفتاب) و در روتین شب ۴ تا ۵ قدم (شست‌وشو، سرم/اکتیو درمانی، مرطوب‌کننده ترمیم‌کننده) با نام واقعی سرم‌ها و محصولات ایرانی/خارجی (بدون The Ordinary) قرار بده.`
+
+      const interaction = await runAiInteraction(
+        ai,
+        { input: prompt, system_instruction: sysInstruction },
+        22000
+      )
+      const raw = (interaction.output_text || '').trim()
+      const parsed = extractJsonObject(raw)
+      const rObj = parsed?.routine && typeof parsed.routine === 'object' ? (parsed.routine as Record<string, unknown>) : null
+      const amList = Array.isArray(rObj?.am) ? rObj!.am.map(sanitizeProd).filter((x): x is NonNullable<typeof x> => Boolean(x)) : []
+      const pmList = Array.isArray(rObj?.pm) ? rObj!.pm.map(sanitizeProd).filter((x): x is NonNullable<typeof x> => Boolean(x)) : []
+      const weeklyTips = Array.isArray(rObj?.weeklyTips) ? rObj!.weeklyTips.filter((t): t is string => typeof t === 'string' && t.trim().length > 0).slice(0, 6) : []
+      const hairTips = Array.isArray(rObj?.hairTips) ? rObj!.hairTips.filter((t): t is string => typeof t === 'string' && t.trim().length > 0).slice(0, 4) : []
+
+      res.json({
+        answer: String(parsed?.answer || raw).trim(),
+        product: null,
+        routine: amList.length || pmList.length ? { am: amList, pm: pmList, weeklyTips, hairTips } : null,
+        recommendations: [],
+        sources: [],
+      })
+      return
+    }
+
+    if (mode === 'recommend') {
+      const prompt = `برای نیاز زیر، ۵ سرم یا محصول واقعی، موثر و قابل‌دسترس در ایران پیشنهاد بده (هرگز The Ordinary نباشد!).
+نوع پوست / مو: ${skinType}
+نیاز / دغدغه: ${query || 'پیشنهاد سرم برای کنترل منافذ باز، کومدون، جوش و کاهش جای لک (PIH)'}
+محصولات موجود کاربر: ${currentProducts.join('، ') || 'ندارد'}
+${catalogRefs ? `\nنمونه محصولات واقعی قابل پیشنهاد:\n${catalogRefs}\n` : ''}
+فقط یک شیء JSON معتبر با ساختار زیر برگردان:
+{
+  "answer": "تحلیل کوتاه علمی دربارهٔ بهترین مواد فعال برای این نیاز (۲ تا ۳ جمله)",
+  "recommendations": [
+    {
+      "name": "نام کامل و دقیق محصول",
+      "brand": "برند",
+      "origin": "iran یا intl",
+      "cat": "سرم / ضدآفتاب / مرطوب‌کننده / شوینده / مراقبت مو",
+      "skin": "نوع پوست مناسب",
+      "actives": "مواد فعال اصلی و درصد در صورت معلوم بودن",
+      "howto": "طرز استفاده و زمان صبح یا شب",
+      "why": "دلیل علمی مناسب‌بودن برای این کاربر",
+      "when": "am یا pm یا both"
+    }
+  ]
+}`
+      const interaction = await runAiInteraction(
+        ai,
+        { input: prompt, system_instruction: sysInstruction },
+        20000
+      )
+      const raw = (interaction.output_text || '').trim()
+      const parsed = extractJsonObject(raw)
+      const recs = Array.isArray(parsed?.recommendations)
+        ? parsed!.recommendations.map(sanitizeProd).filter((x): x is NonNullable<typeof x> => Boolean(x)).slice(0, 7)
+        : []
+
+      res.json({
+        answer: String(parsed?.answer || raw).trim(),
+        product: null,
+        routine: null,
+        recommendations: recs,
+        sources: [],
+      })
+      return
+    }
+
+    const prompt =
+      mode === 'routine_check'
+        ? `این فهرست محصولات پوستی کاربر را به‌صورت علمی بررسی کن:\nمحصولات: ${currentProducts.join('، ') || query}\nنوع پوست: ${skinType}\nبه فارسی روشن و ساختاریافته توضیح بده:\n۱) ترتیب صحیح استفاده در روتین صبح و شب\n۲) تداخل‌های احتمالی مواد فعال (مثل رتینول، اسیدها، ویتامین C، بنزوئیل پراکسید، آزلائیک)\n۳) نکات مهم ایمنی مثل ضدآفتاب و شروع تدریجی\n۴) کمبود مهم در روتین و پیشنهاد سرم/محصول جایگزین (بدون The Ordinary).`
+        : mode === 'medical_qa'
+          ? `به این پرسش پوستی/مو/پزشکی زیبایی به زبان فارسی روان، دقیق، علمی و کاربردی پاسخ بده:\n«${query}»\nنوع پوست/زمینه: ${skinType}\nدر پایان یک تذکر کوتاه علمی بیاور که این اطلاعات جایگزین ویزیت پزشک متخصص نیست.`
+          : `اطلاعات واقعی و علمی این محصول پوستی/زیبایی/مو (ایرانی یا خارجی) را بررسی کن:\n«${query}» (نوع پوست کاربر: ${skinType})\n${catalogRefs ? `نتایج مرتبط از بانک اطلاعاتی:\n${catalogRefs}\n` : ''}فقط یک شیء JSON معتبر بدون متن اضافه برگردان:\n{\n  "answer": "تحلیل کوتاه، علمی و کاربردی فارسی دربارهٔ کارایی محصول، مناسب بودن برای پوست کاربر و احتیاط‌ها (۳ تا ۵ جمله)",\n  "product": {\n    "name": "نام کامل و دقیق محصول",\n    "brand": "برند",\n    "origin": "iran یا intl",\n    "cat": "دسته مثل سرم، ضدآفتاب، مرطوب‌کننده، شوینده، تونر، مراقبت مو",\n    "skin": "نوع پوست مناسب",\n    "actives": "مواد فعال اصلی با درصد در صورت معلوم بودن",\n    "howto": "طرز استفاده و زمان صبح یا شب + تداخل مهم"\n  }\n}`
+
+    const interaction = await runAiInteraction(
+      ai,
+      { input: prompt, system_instruction: sysInstruction },
+      18000
+    )
 
     const sources = extractCitations(interaction)
     const raw = (interaction.output_text || '').trim()
 
     if (mode === 'product') {
       const parsed = extractJsonObject(raw)
-      const p = parsed?.product && typeof parsed.product === 'object' ? (parsed.product as Record<string, unknown>) : null
+      const p = parsed?.product ? sanitizeProd(parsed.product) : null
       res.json({
         answer: String(parsed?.answer || raw).trim(),
-        product: p
-          ? {
-              name: String(p.name || query).trim(),
-              brand: String(p.brand || '').trim(),
-              cat: String(p.cat || '').trim(),
-              skin: String(p.skin || skinType).trim(),
-              actives: String(p.actives || '').trim(),
-              howto: String(p.howto || '').trim(),
-            }
-          : null,
+        product: p,
+        routine: null,
+        recommendations: searchBeautyCatalog(query, origin, 4).filter(
+          (c) => !p || c.name.toLowerCase() !== p.name.toLowerCase()
+        ),
         sources,
       })
       return
     }
 
-    res.json({ answer: raw, product: null, sources })
+    res.json({ answer: raw, product: null, routine: null, recommendations: [], sources })
   } catch (err: unknown) {
     const mapped = mapAiError(err)
     console.error('[Beauty AI error]', mapped.status, err)
@@ -1598,14 +1768,14 @@ ${excludeLine}
   ]
 }`
     try {
-      const interaction = await ai.interactions.create({
-        model: 'gemini-helium',
-        input: prompt,
-        system_instruction: 'تو سرآشپز بین‌المللی و متخصص تغذیه هستی. همیشه مقادیر دقیق و واقعی برای لیست خرید ارائه کن.',
-        tools: [{ type: 'google_search' }],
-        generation_config: { thinking_level: 'low' },
-        store: false,
-      })
+      const interaction = await runAiInteraction(
+        ai,
+        {
+          input: prompt,
+          system_instruction: 'تو سرآشپز بین‌المللی و متخصص تغذیه هستی. همیشه مقادیر دقیق و واقعی برای لیست خرید ارائه کن. خروجی فقط JSON معتبر باشد.',
+        },
+        20000
+      )
       const parsed = extractJsonObject(interaction.output_text || '')
       const rawRecipes = Array.isArray(parsed?.recipes) ? parsed.recipes : []
       const recipes = rawRecipes.map((r: Record<string, unknown>, i: number) => ({
@@ -1815,42 +1985,96 @@ ${excludeLine}
 
 app.post('/api/beauty/web', async (req, res) => {
   const query = sanitizeText(req.body?.query, 160)
+  const originRaw = sanitizeText(req.body?.origin, 16)
+  const origin: 'all' | 'iran' | 'intl' =
+    originRaw === 'iran' ? 'iran' : originRaw === 'intl' ? 'intl' : 'all'
   if (!query) {
     res.status(400).json({ error: 'لطفاً نام محصول یا برند را وارد کنید.' })
     return
   }
-  try {
-    const data = (await fetchJsonWithTimeout(
-      `https://world.openbeautyfacts.org/cgi/search.pl?search_simple=1&action=process&json=1&page_size=6&fields=code,product_name,brands,image_front_url,image_front_small_url,ingredients_text,categories&search_terms=${encodeURIComponent(query)}`
-    )) as {
-      products?: Array<{
-        code?: string
-        product_name?: string
-        brands?: string
-        image_front_url?: string
-        image_front_small_url?: string
-        ingredients_text?: string
-        categories?: string
-      }>
+
+  // 1) Instant rich curated catalog hits (Iranian pharmacy brands + popular K-beauty/EU brands)
+  const catalogItems = searchBeautyCatalog(query, origin, 14).map((c) => ({
+    name: c.name,
+    brand: c.brand,
+    cat: c.cat,
+    skin: c.skin,
+    actives: c.actives,
+    howto: c.howto,
+    origin: c.origin,
+    src: c.origin === 'iran' ? 'بانک برندهای ایرانی' : 'بانک محصولات محبوب در ایران',
+  }))
+
+  // 2) Live Open Beauty Facts search with Persian→English translation (skipped if strictly 'iran' already has rich hits)
+  let webItems: Array<{
+    name: string
+    brand: string
+    cat: string
+    skin: string
+    actives: string
+    howto: string
+    img?: string
+    url?: string
+    origin: 'intl'
+    src: string
+  }> = []
+
+  if (origin !== 'iran' || catalogItems.length < 3) {
+    try {
+      const searchTerms = hasPersian(query) ? await resolveSearchQuery(query) : query
+      const data = (await fetchJsonWithTimeout(
+        `https://world.openbeautyfacts.org/cgi/search.pl?search_simple=1&action=process&json=1&page_size=14&fields=code,product_name,brands,image_front_url,image_front_small_url,ingredients_text,categories&search_terms=${encodeURIComponent(searchTerms)}`
+      )) as {
+        products?: Array<{
+          code?: string
+          product_name?: string
+          brands?: string
+          image_front_url?: string
+          image_front_small_url?: string
+          ingredients_text?: string
+          categories?: string
+        }>
+      }
+      const rawWeb = (data?.products || [])
+        .filter((p) => p.product_name && !isForbiddenBrand(`${p.product_name} ${p.brands || ''}`))
+        .slice(0, 10)
+        .map((p) => ({
+          name: String(p.product_name || '').trim(),
+          brand: String(p.brands || '').split(',')[0].trim(),
+          cat: String(p.categories || '').split(',')[0].trim(),
+          skin: '',
+          actives: String(p.ingredients_text || '').slice(0, 260),
+          howto: '',
+          img: (p.image_front_url || p.image_front_small_url || '').replace(/^http:\/\//, 'https://') || undefined,
+          url: p.code ? `https://world.openbeautyfacts.org/product/${p.code}` : undefined,
+          origin: 'intl' as const,
+          src: 'Open Beauty Facts',
+        }))
+
+      // Translate English ingredient snippets gently if short
+      const toTrans = rawWeb.map((x) => x.cat || '')
+      if (toTrans.some((t) => isMostlyEnglish(t))) {
+        const tr = await translateTextsWithAi(toTrans, 'fa').catch(() => toTrans)
+        rawWeb.forEach((x, idx) => {
+          if (tr[idx]) x.cat = tr[idx]
+        })
+      }
+      webItems = rawWeb
+    } catch (err) {
+      console.warn('[Beauty Web OBF fallback]', (err as Error)?.message || err)
     }
-    const items = (data?.products || [])
-      .filter((p) => p.product_name)
-      .slice(0, 5)
-      .map((p) => ({
-        name: String(p.product_name || '').trim(),
-        brand: String(p.brands || '').split(',')[0].trim(),
-        cat: String(p.categories || '').split(',')[0].trim(),
-        skin: '',
-        actives: String(p.ingredients_text || '').slice(0, 260),
-        howto: '',
-        img: (p.image_front_url || p.image_front_small_url || '').replace(/^http:\/\//, 'https://') || undefined,
-        url: p.code ? `https://world.openbeautyfacts.org/product/${p.code}` : undefined,
-      }))
-    res.json({ items })
-  } catch (err) {
-    console.error('[Beauty Web error]', err)
-    res.status(502).json({ error: 'ارتباط با پایگاه دادهٔ محصولات برقرار نشد.' })
   }
+
+  // Dedupe merged results
+  const seen = new Set<string>()
+  const items = [...catalogItems, ...webItems].filter((it) => {
+    const k = `${it.name} ${it.brand}`.toLowerCase().replace(/\s+/g, ' ').trim()
+    if (!k || seen.has(k) || isForbiddenBrand(k)) return false
+    seen.add(k)
+    return true
+  })
+
+  res.json({ items: items.slice(0, 20) })
 })
 
 const WARDROBE_ANALYZE_SCHEMA = {
@@ -1897,21 +2121,22 @@ app.post('/api/wardrobe/analyze', async (req, res) => {
 - در notes جنس/فرم و ۲ ایدهٔ کوتاه برای ست‌کردن بنویس.`
 
   try {
-    const interaction = await ai.interactions.create({
-      model: 'gemini-helium',
-      input: [
-        { type: 'image', mime_type: mimeType, data: imageBase64 },
-        { type: 'text', text: prompt },
-      ],
-      system_instruction: 'تو استایلیست دقیق و چشم‌تیزبین مد و لباس هستی. فقط مشخصات واقعی دیده‌شده در تصویر را برگردان.',
-      generation_config: { thinking_level: 'low' },
-      response_format: {
-        type: 'text',
-        mime_type: 'application/json',
-        schema: WARDROBE_ANALYZE_SCHEMA,
+    const interaction = await runAiInteraction(
+      ai,
+      {
+        input: [
+          { type: 'image', mime_type: mimeType, data: imageBase64 },
+          { type: 'text', text: prompt },
+        ],
+        system_instruction: 'تو استایلیست دقیق و چشم‌تیزبین مد و لباس هستی. فقط مشخصات واقعی دیده‌شده در تصویر را برگردان.',
+        response_format: {
+          type: 'text',
+          mime_type: 'application/json',
+          schema: WARDROBE_ANALYZE_SCHEMA,
+        },
       },
-      store: false,
-    })
+      22000
+    )
 
     const parsed = extractJsonObject(interaction.output_text || '')
     if (!parsed) {
@@ -1977,15 +2202,15 @@ app.post('/api/wardrobe/search', async (req, res) => {
 حداکثر ۵ ایدهٔ متنوع و واقعی پیشنهاد بده.`
 
   try {
-    const interaction = await ai.interactions.create({
-      model: 'gemini-helium',
-      input: prompt,
-      system_instruction:
-        'تو مشاور مد و استایل شخصی دکتر رویا (پزشک عمومی و فعال حوزهٔ زیبایی، علاقه‌مند به استایل شیک، مینیمال و Dark Academia، با پوشش لایه‌ای و مانتو/کت در ایران یا استایل بین‌المللی برای کنفرانس و سفر) هستی. با جست‌وجوی واقعی اینترنت ترندهای معتبر، ترکیب رنگ‌های شیک و آیتم‌های کپسولی کاربردی را معرفی کن.',
-      tools: [{ type: 'google_search' }],
-      generation_config: { thinking_level: 'low' },
-      store: false,
-    })
+    const interaction = await runAiInteraction(
+      ai,
+      {
+        input: prompt,
+        system_instruction:
+          'تو مشاور مد و استایل شخصی دکتر رویا (پزشک عمومی و فعال حوزهٔ زیبایی، علاقه‌مند به استایل شیک، مینیمال و Dark Academia، با پوشش لایه‌ای و مانتو/کت در ایران یا استایل بین‌المللی برای کنفرانس و سفر) هستی. ترندهای معتبر، ترکیب رنگ‌های شیک و آیتم‌های کپسولی کاربردی را فقط با JSON معتبر معرفی کن.',
+      },
+      20000
+    )
 
     const sources = extractCitations(interaction)
     const raw = (interaction.output_text || '').trim()
@@ -2087,19 +2312,20 @@ ${closetJson}`
       : textPrompt
 
   try {
-    const interaction = await ai.interactions.create({
-      model: 'gemini-helium',
-      input: inputPayload as never,
-      system_instruction:
-        'تو «استایلیست شخصی ماه» در LUNAR برای دکتر رویا (پزشک عمومی و زیبایی، قد ۱۶۴ سانتی‌متر، علاقه‌مند به استایل شیک و مینیمال، Dark Academia در کلینیک زیبایی، استایل آکادمیک برای مصاحبه/کنفرانس و پوشش لایه‌ای زیبا در ایران) هستی. اگر لباسی در کمدش موجود است، حتماً شناسه‌های دقیق همان لباس‌ها را در recommendedItemIds برگردان تا کاربر با یک کلیک ست را روی بورد بچیند. اگر کمد خالی یا ناقص است، باز هم پاسخ کامل و حرفه‌ای بده و کمبود را در missingPieceSuggestion پیشنهاد کن.',
-      generation_config: { thinking_level: 'low' },
-      response_format: {
-        type: 'text',
-        mime_type: 'application/json',
-        schema: WARDROBE_STYLIST_SCHEMA,
+    const interaction = await runAiInteraction(
+      ai,
+      {
+        input: inputPayload,
+        system_instruction:
+          'تو «استایلیست شخصی ماه» در LUNAR برای دکتر رویا (پزشک عمومی و زیبایی، قد ۱۶۴ سانتی‌متر، علاقه‌مند به استایل شیک و مینیمال، Dark Academia در کلینیک زیبایی، استایل آکادمیک برای مصاحبه/کنفرانس و پوشش لایه‌ای زیبا در ایران) هستی. اگر لباسی در کمدش موجود است، حتماً شناسه‌های دقیق همان لباس‌ها را در recommendedItemIds برگردان تا کاربر با یک کلیک ست را روی بورد بچیند. اگر کمد خالی یا ناقص است، باز هم پاسخ کامل و حرفه‌ای بده و کمبود را در missingPieceSuggestion پیشنهاد کن.',
+        response_format: {
+          type: 'text',
+          mime_type: 'application/json',
+          schema: WARDROBE_STYLIST_SCHEMA,
+        },
       },
-      store: false,
-    })
+      20000
+    )
 
     const parsed = extractJsonObject(interaction.output_text || '')
     if (!parsed) {

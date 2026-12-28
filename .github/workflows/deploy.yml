@@ -82,10 +82,20 @@ jobs:
           test -f dist/icon-maskable-512.png
           test -f dist/apple-touch-icon.png
           test -f dist/favicon.ico
+          test -f dist/favicon-16.png
+          test -f dist/favicon-32.png
           test -d dist/scenes
           test -d dist/art
+          test -d dist/audio
+          test -f dist/audio/amb-rain.mp3
+          test -f dist/audio/amb-wind.mp3
+          test -f dist/audio/amb-fire.mp3
+          test -f dist/audio/amb-cafe.mp3
+          test -f dist/audio/amb-lofi.mp3
+          test -f dist/audio/amb-purr.mp3
           touch dist/.nojekyll
           ls -la dist
+          ls -la dist/audio
 
       - name: Setup Pages
         uses: actions/configure-pages@v5

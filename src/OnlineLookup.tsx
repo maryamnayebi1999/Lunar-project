@@ -10,15 +10,17 @@ export default function OnlineLookup({
 }) {
   const [q, setQ] = useState('')
   const [srcMode, setSrcMode] = useState<SourceMode>('all')
+  const [beautyOrigin, setBeautyOrigin] = useState<'all' | 'iran' | 'intl'>('all')
   const [mediaFilter, setMediaFilter] = useState<'all' | 'movie' | 'series' | 'anime'>('all')
   const [res, setRes] = useState<Res[] | null>(null)
   const [busy, setBusy] = useState('')
   const [err, setErr] = useState('')
 
-  const run = async (overrideMode?: SourceMode) => {
+  const run = async (overrideMode?: SourceMode, overrideOrigin?: 'all' | 'iran' | 'intl') => {
     const v = q.trim()
-    if (!v) return
+    if (!v && kind !== 'beauty') return
     const m = overrideMode || srcMode
+    const org = overrideOrigin || beautyOrigin
     setBusy('s')
     setErr('')
     setRes(null)
@@ -29,7 +31,7 @@ export default function OnlineLookup({
           ? await searchBooks(v, keys, m)
           : kind === 'movie'
             ? await searchMovies(v, keys, m)
-            : await searchBeauty(v)
+            : await searchBeauty(v, org)
       setRes(r)
       if (!r.length) setErr('چیزی پیدا نشد؛ نام فارسی یا انگلیسی را کامل‌تر بنویس یا منبع را تغییر بده.')
     } catch {
@@ -87,7 +89,27 @@ export default function OnlineLookup({
             ))}
           </div>
         ) : (
-          <small className="muted">منابع آزاد وب</small>
+          <div className="ol-src-sw" role="group" aria-label="مبدا محصول">
+            {(
+              [
+                ['all', 'همه'],
+                ['iran', 'ایرانی'],
+                ['intl', 'خارجی'],
+              ] as const
+            ).map(([k, lbl]) => (
+              <button
+                key={k}
+                type="button"
+                className={beautyOrigin === k ? 'on' : ''}
+                onClick={() => {
+                  setBeautyOrigin(k)
+                  void run(undefined, k)
+                }}
+              >
+                {lbl}
+              </button>
+            ))}
+          </div>
         )}
       </div>
       {kind === 'movie' && (
@@ -121,11 +143,11 @@ export default function OnlineLookup({
               ? 'نام کتاب یا نویسنده (فارسی یا انگلیسی — با ترجمه خودکار)'
               : kind === 'movie'
                 ? 'نام فیلم، سریال یا انیمه (فارسی یا انگلیسی — مثلاً حمله به تایتان)'
-                : 'نام و برند محصول (انگلیسی)'
+                : 'نام محصول یا برند (فارسی یا انگلیسی — مثلاً ضدآفتاب لافارر، سرم نیاسینامید)'
           }
           enterKeyHint="search"
         />
-        <button type="submit" disabled={!q.trim() || busy === 's'}>
+        <button type="submit" disabled={(kind !== 'beauty' && !q.trim()) || busy === 's'}>
           {busy === 's' ? '…' : 'جست‌وجو'}
         </button>
       </form>

@@ -1,4 +1,4 @@
-const C = 'lunar-v11';
+const C = 'lunar-v12';
 
 const CORE_ASSETS = [
   './',

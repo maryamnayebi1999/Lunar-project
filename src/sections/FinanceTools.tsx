@@ -4,6 +4,7 @@ import Gauge from '../Gauge'
 import { num } from '../ui'
 import { fa } from '../jalali'
 import { fmt, words, allocate, NEEDS, WANTS, advice, monthStats, loan, fv, toGoal } from '../finlib'
+import { debtToIncomeRatio, getCatsByKind, monthlyLoanCommitment } from '../financeLoans'
 const CH=[50e3,100e3,200e3,500e3,1e6,2e6,5e6,10e6,50e6,100e6]
 const short=(n:number)=>n>=1e6?fa(n/1e6)+' میلیون':fa(n/1e3)+' هزار'
 export function AmtInput({value,onChange,label,chips=CH}:{value:number;onChange:(n:number)=>void;label:string;chips?:number[]}){
@@ -18,17 +19,47 @@ export function FinPlan({y,m,isNow,todayJd,go}:{y:number;m:number;isNow:boolean;
   const{s,set}=useS();const ms=monthStats(s,y,m,isNow?todayJd:undefined)
   const saved=+(s.dayNotes['fin:inc']||0);const inc=saved||ms.inc
   const[sv,setSv]=useState(20);const[nd,setNd]=useState(50);const wn=Math.max(0,100-sv-nd)
-  const al=allocate(inc,nd,wn);const adv=advice(s,y,m,todayJd,isNow)
+  const loanMonth=monthlyLoanCommitment(s.loans||[])
+  const subMonth=s.subs.reduce((a,b)=>a+b.amount,0)
+  const fixedTotal=loanMonth+subMonth
+  const disposable=Math.max(0,inc-fixedTotal)
+  const dti=debtToIncomeRatio(loanMonth,inc)
+  const al=allocate(inc,nd,wn,loanMonth);const adv=advice(s,y,m,todayJd,isNow)
   const PRE:[number,number,string][]=[[50,20,'۵۰ / ۳۰ / ۲۰ (استاندارد)'],[60,20,'۶۰ / ۲۰ / ۲۰ (خرج ضروری بالا)'],[50,30,'۵۰ / ۲۰ / ۳۰ (پس‌انداز بیشتر)'],[70,10,'۷۰ / ۲۰ / ۱۰ (فشار مالی)']]
+  const customOut=getCatsByKind(s.finCats,'out').filter(c=>!NEEDS.some(([k])=>k===c.name)&&!WANTS.some(([k])=>k===c.name)&&c.name!=='وام و قسط')
+  const projSave=disposable*sv/100
   return <div>
-    <div className="card"><h3>🧭 مشاور مالی این ماه</h3>{adv.map((a,i)=><div key={i} className={'adv '+a.tone}><span>{a.ic}</span><p>{a.t}</p>{a.act&&<button onClick={()=>go(a.act!.id.replace('tab:',''))}>{a.act.l}</button>}</div>)}</div>
-    <div className="card"><h3>🧮 بودجه‌بندی هوشمند</h3>
+    <div className="card"><h3>🧭 مشاور مالی پیشرفته این ماه</h3>{adv.map((a,i)=><div key={i} className={'adv '+a.tone}><span>{a.ic}</span><p>{a.t}</p>{a.act&&<button onClick={()=>go(a.act!.id.replace('tab:',''))}>{a.act.l}</button>}</div>)}</div>
+    <div className="card"><h3>📊 تعهدات ثابت و ظرفیت مالی واقعی</h3>
+      <div className="bsplit">
+        <div><b>{fmt(loanMonth)}</b><small>اقساط ماهانه وام</small></div>
+        <div><b>{fmt(subMonth)}</b><small>اشتراک‌های ماهانه</small></div>
+        <div><b>{fmt(disposable)}</b><small>درآمد آزاد قابل‌برنامه‌ریزی</small></div>
+      </div>
+      {inc>0&&<div style={{marginTop:8}}>
+        <div className="pbar"><i style={{width:Math.min(100,dti)+'%',background:dti>35?'#ff6b81':dti>20?'#ffb347':'#a8f0c0'}}/></div>
+        <small className="muted">نسبت قسط به درآمد (DTI): {fa(dti)}٪ {dti>35?'⚠️ بالاست (پیشنهاد زیر ۳۵٪)':'✅ در محدودهٔ امن'}</small>
+      </div>}
+      {inc>0&&projSave>0&&<div style={{marginTop:10}}>
+        <small className="muted">پیش‌بینی ذخیرهٔ پس‌انداز با نرخ {fa(sv)}٪:</small>
+        <div className="bsplit" style={{marginTop:4}}>
+          <div><b>{fmt(projSave*3)}</b><small>۳ ماه</small></div>
+          <div><b>{fmt(projSave*6)}</b><small>۶ ماه</small></div>
+          <div><b>{fmt(projSave*12)}</b><small>۱ سال</small></div>
+        </div>
+      </div>}
+    </div>
+    <div className="card"><h3>🧮 بودجه‌بندی هوشمند (با کسر اقساط)</h3>
       <AmtInput label="درآمد ماهانه" value={inc} onChange={n=>set(x=>({...x,dayNotes:{...x.dayNotes,'fin:inc':String(n)}}))} chips={[1e6,5e6,10e6,20e6,50e6,100e6]}/>
       <div className="chips">{PRE.map(([n,sa,l])=><button key={l} className={nd===n&&sv===sa?'on':''} onClick={()=>{setNd(n);setSv(sa)}}>{l}</button>)}</div>
       <div className="gdash"><Gauge sm label="ضروری‌ها ٪" icon="🏠" min={30} max={80} step={5} fine={1} value={nd} onChange={setNd}/><Gauge sm label="پس‌انداز ٪" icon="🌱" min={0} max={50} step={5} fine={1} value={sv} onChange={setSv} tone="good"/></div>
-      {inc>0&&<><div className="bsplit"><div><b>{fmt(inc*nd/100)}</b><small>ضروری‌ها ({fa(nd)}٪)</small></div><div><b>{fmt(inc*wn/100)}</b><small>خواسته‌ها ({fa(wn)}٪)</small></div><div><b>{fmt(inc*sv/100)}</b><small>پس‌انداز ({fa(sv)}٪)</small></div></div>
-        <div className="btable">{[...NEEDS,...WANTS].map(([k])=><div key={k}><span>{k}</span><b>{fmt(al[k])}</b></div>)}</div>
-        <button onClick={()=>{if(confirm('سقف دسته‌ها با این پیشنهاد جایگزین شود؟'))set(x=>({...x,budgets:{...x.budgets,...al}}))}}>✅ اعمال به سقف دسته‌ها</button></>}
+      {inc>0&&<><div className="bsplit"><div><b>{fmt(disposable*nd/100)}</b><small>ضروری‌ها ({fa(nd)}٪)</small></div><div><b>{fmt(disposable*wn/100)}</b><small>خواسته‌ها ({fa(wn)}٪)</small></div><div><b>{fmt(disposable*sv/100)}</b><small>پس‌انداز ({fa(sv)}٪)</small></div></div>
+        <div className="btable">
+          {loanMonth>0&&<div><span>🏦 وام و قسط (رزرو ثابت)</span><b>{fmt(loanMonth)}</b></div>}
+          {[...NEEDS,...WANTS].map(([k])=><div key={k}><span>{k}</span><b>{fmt(al[k])}</b></div>)}
+          {customOut.map(c=><div key={c.id}><span>{c.emoji} {c.name}</span><b>{fmt(s.budgets[c.name]||0)} (دستی)</b></div>)}
+        </div>
+        <button onClick={()=>{if(confirm('سقف دسته‌ها با این پیشنهاد (با احتساب رزرو اقساط) جایگزین شود؟'))set(x=>({...x,budgets:{...x.budgets,...al}}))}}>✅ اعمال به سقف دسته‌ها</button></>}
       {!inc&&<small className="muted">درآمد را وارد کن تا تقسیم بودجه را بسازم.</small>}</div></div>}
 export function FinCalc(){
   const[P,setP]=useState(0);const[rate,setRate]=useState(23);const[n,setN]=useState(24)

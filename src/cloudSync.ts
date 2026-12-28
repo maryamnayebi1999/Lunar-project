@@ -27,7 +27,7 @@ export const BUCKET_FIELDS: Record<BucketKey, Array<keyof State>> = {
   journal: ['journal', 'sessions'],
   beauty: ['products', 'routines', 'routineLog'],
   wellness: ['rest', 'cycles', 'cycleLogs', 'weights', 'workouts', 'meds'],
-  finance: ['txs', 'budgets', 'savings', 'subs', 'debts'],
+  finance: ['txs', 'budgets', 'savings', 'subs', 'debts', 'loans', 'finCats'],
   goals: ['goals'],
   wardrobe: ['wardrobe', 'outfits'],
   life: ['life'],
