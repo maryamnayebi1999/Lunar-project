@@ -1,6 +1,13 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { BEAUTY_CATALOG, isForbiddenBrand, searchBeautyCatalog } from './beautyCatalog'
+import {
+  BEAUTY_CATALOG,
+  buildLocalBeautyRoutine,
+  checkLocalRoutineInteractions,
+  isForbiddenBrand,
+  recommendLocalBeautyProducts,
+  searchBeautyCatalog,
+} from './beautyCatalog'
 
 test('beauty catalog contains Iranian and international brands and ZERO The Ordinary', () => {
   const iranian = BEAUTY_CATALOG.filter((p) => p.origin === 'iran')
@@ -33,4 +40,25 @@ test('Persian queries return Iranian pharmacy brands and international hits', ()
   assert.deepEqual(searchBeautyCatalog('the ordinary'), [])
   const mixed = searchBeautyCatalog('the ordinary niacinamide')
   assert.ok(mixed.every((p) => !isForbiddenBrand(`${p.name} ${p.brand}`)))
+})
+
+test('local beauty routine builder creates complete AM/PM routine without The Ordinary', () => {
+  const irRoutine = buildLocalBeautyRoutine('چرب و مستعد جوش', 'iran', [])
+  assert.ok(irRoutine.am.length >= 3, 'AM routine should have at least 3 steps')
+  assert.ok(irRoutine.pm.length >= 3, 'PM routine should have at least 3 steps')
+  assert.ok(irRoutine.weeklyTips.length >= 2)
+  for (const step of [...irRoutine.am, ...irRoutine.pm]) {
+    assert.equal(isForbiddenBrand(`${step.name} ${step.brand}`), false)
+  }
+})
+
+test('local beauty recommender and interaction checker handle Persian products cleanly', () => {
+  const rec = recommendLocalBeautyProducts('سرم ضدلک', 'چرب', 'all', [], 5)
+  assert.ok(rec.recommendations.length >= 3)
+  assert.ok(rec.recommendations.every((p) => !isForbiddenBrand(`${p.name} ${p.brand}`)))
+
+  const warning = checkLocalRoutineInteractions(['آداپالن ۰.۱٪', 'سرم سالیسیلیک اسید', 'ویتامین C'])
+  assert.ok(warning.includes('تداخل مهم'))
+  assert.ok(warning.includes('تفکیک زمان'))
+  assert.ok(warning.includes('ضدآفتاب'))
 })

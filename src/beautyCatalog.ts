@@ -795,6 +795,296 @@ export const BEAUTY_CATALOG: BeautyCatalogItem[] = [
     howto: 'هفته‌ای ۱ بار قبل از شامپو فقط روی ساقهٔ مرطوب به مدت ۱۰ تا ۲۰ دقیقه.',
     keywords: ['olaplex', 'no3', 'hair', 'bleach', 'اولاپلکس', 'مو', 'دکلره', 'ترمیم'],
   },
+  // ─── Extended Iranian Pharmacy Brands ───────────────────────────────────
+  {
+    id: 'ir-ellaro-sun-matte-spf50',
+    name: 'کرم ضدآفتاب مینرال و مات‌کننده الارو SPF50 (فاقد چربی)',
+    brand: 'الارو (Ellaro)',
+    origin: 'iran',
+    cat: 'ضدآفتاب',
+    skin: 'چرب و مختلط',
+    concerns: ['ضدآفتاب', 'چربی', 'منافذ', 'مات'],
+    actives: 'Zinc Oxide، Titanium Dioxide، ویتامین E، فیلترهای UVA/UVB',
+    howto: 'صبح‌ها ۱۵ دقیقه قبل از خروج روی پوست تمیز؛ هر ۲ تا ۳ ساعت تمدید شود.',
+    keywords: ['ellaro', 'sunscreen', 'spf50', 'matte', 'الارو', 'ضدآفتاب', 'مینرال', 'مات', 'چرب'],
+  },
+  {
+    id: 'ir-ellaro-hyal-serum',
+    name: 'سرم آبرسان هیالورونیک اسید الارو',
+    brand: 'الارو (Ellaro)',
+    origin: 'iran',
+    cat: 'سرم',
+    skin: 'انواع پوست (حتی دهیدراته و چرب)',
+    concerns: ['آبرسان', 'دهیدراته', 'سد پوستی'],
+    actives: 'سدیم هیالورونات با وزن مولکولی چندگانه، پانتنول (B5)',
+    howto: 'صبح و شب ۲ تا ۳ قطره روی پوست مرطوب قبل از مرطوب‌کننده.',
+    keywords: ['ellaro', 'hyaluronic', 'serum', 'الارو', 'سرم', 'هیالورونیک', 'آبرسان'],
+  },
+  {
+    id: 'ir-shon-micellar-cucumber',
+    name: 'محلول میسلار واتر خیار و آلوئه‌ورا شون',
+    brand: 'شون (Shon)',
+    origin: 'iran',
+    cat: 'پاک‌کننده',
+    skin: 'چرب و مختلط',
+    concerns: ['پاک‌کننده', 'آرایش', 'آبرسان'],
+    actives: 'عصاره خیار، آلوئه‌ورا، میسل‌های ملایم فاقد الکل',
+    howto: 'شب‌ها با پد پنبه‌ای روی صورت بزنید؛ در پوست چرب ترجیحاً با شوینده آبکشی شود.',
+    keywords: ['shon', 'micellar', 'cucumber', 'شون', 'میسلار', 'پاک کننده', 'خیار'],
+  },
+  {
+    id: 'ir-shon-tea-tree-wash',
+    name: 'ژل شست‌وشوی صورت تی‌تری (درخت چای) شون',
+    brand: 'شون (Shon)',
+    origin: 'iran',
+    cat: 'شوینده',
+    skin: 'چرب و مستعد جوش',
+    concerns: ['جوش', 'چربی', 'منافذ'],
+    actives: 'روغن درخت چای، سالیسیلیک اسید ملایم، عصاره بابونه',
+    howto: 'صبح و شب روی پوست مرطوب ماساژ داده و آبکشی کنید.',
+    keywords: ['shon', 'tea tree', 'wash', 'cleanser', 'شون', 'شوینده', 'ژل شستشو', 'درخت چای', 'جوش'],
+  },
+  {
+    id: 'ir-trust-niacinamide-10',
+    name: 'سرم نیاسینامید ۱۰٪ + زینک ۱٪ تراست',
+    brand: 'تراست (Trust)',
+    origin: 'iran',
+    cat: 'سرم',
+    skin: 'چرب و مستعد آکنه',
+    concerns: ['منافذ', 'چربی', 'لک', 'PIH', 'کومدون'],
+    actives: 'نیاسینامید ۱۰٪، زینک PCA ۱٪، هیالورونیک اسید',
+    howto: 'صبح یا شب ۲ تا ۳ قطره روی پوست تمیز قبل از کرم مرطوب‌کننده.',
+    keywords: ['trust', 'niacinamide', 'zinc', 'serum', 'تراست', 'سرم', 'نیاسینامید', 'زینک', 'منافذ'],
+  },
+  {
+    id: 'ir-trust-smart-bha-serum',
+    name: 'سرم سالیسیلیک اسید ۲٪ تراست اسمارت',
+    brand: 'تراست (Trust)',
+    origin: 'iran',
+    cat: 'سرم',
+    skin: 'چرب، کومدون‌دار و مختلط',
+    concerns: ['کومدون', 'جوش', 'منافذ', 'سرسیاه'],
+    actives: 'سالیسیلیک اسید ۲٪ (BHA)، نیاسینامید، آلانتوئین',
+    howto: 'شب‌ها هفته‌ای ۲ تا ۳ بار روی پوست خشک؛ صبح فردا ضدآفتاب الزامی است.',
+    keywords: ['trust', 'salicylic', 'bha', 'serum', 'تراست', 'سالیسیلیک', 'کومدون', 'سرسیاه', 'جوش'],
+  },
+  {
+    id: 'ir-trust-sun-fluid-oily',
+    name: 'ضدآفتاب فلوئیدی بی‌رنگ تراست SPF50 (پوست چرب)',
+    brand: 'تراست (Trust)',
+    origin: 'iran',
+    cat: 'ضدآفتاب',
+    skin: 'چرب و مختلط',
+    concerns: ['ضدآفتاب', 'چربی', 'بی‌رنگ', 'سبک'],
+    actives: 'فیلترهای شیمیایی نسل جدید UVA/UVB، ویتامین E، زینک',
+    howto: 'صبح‌ها ۱۵ دقیقه قبل از آفتاب به اندازه ۲ بند انگشت روی پوست.',
+    keywords: ['trust', 'sunscreen', 'fluid', 'spf50', 'تراست', 'ضدآفتاب', 'فلوئید', 'بی رنگ'],
+  },
+  {
+    id: 'ir-neuderm-azelaic-cream',
+    name: 'کرم ضدجوش و کنترل چربی نئودرم (سری Sebomat)',
+    brand: 'نئودرم (Neuderm)',
+    origin: 'iran',
+    cat: 'ضدجوش',
+    skin: 'چرب و مستعد آکنه',
+    concerns: ['جوش', 'چربی', 'منافذ', 'التهاب'],
+    actives: 'نیاسینامید، زینک گلوکونات، عصاره درخت چای، آزلائیک گلیسین',
+    howto: 'شب‌ها روی پوست تمیز در نواحی مستعد جوش استفاده شود.',
+    keywords: ['neuderm', 'sebomat', 'acne', 'نئودرم', 'ضدجوش', 'آکنه', 'سبومات', 'چرب'],
+  },
+  {
+    id: 'ir-neuderm-oilfree-moist',
+    name: 'کرم آبرسان و مرطوب‌کننده فاقد چربی نئودرم',
+    brand: 'نئودرم (Neuderm)',
+    origin: 'iran',
+    cat: 'مرطوب‌کننده',
+    skin: 'چرب و مختلط',
+    concerns: ['آبرسان', 'مرطوب‌کننده', 'فاقد چربی'],
+    actives: 'هیالورونیک اسید، پانتنول، عصاره آلوئه‌ورا، ویتامین B5',
+    howto: 'صبح و شب بعد از سرم و قبل از ضدآفتاب در روز.',
+    keywords: ['neuderm', 'moisturizer', 'oil free', 'نئودرم', 'آبرسان', 'مرطوب کننده', 'فاقد چربی'],
+  },
+  {
+    id: 'ir-proderma-sun-acne',
+    name: 'کرم ضدآفتاب فاقد چربی پرودرما SPF50 (مخصوص پوست آکنه‌ای)',
+    brand: 'پرودرما (Proderma)',
+    origin: 'iran',
+    cat: 'ضدآفتاب',
+    skin: 'چرب و مستعد آکنه',
+    concerns: ['ضدآفتاب', 'آکنه', 'چربی', 'مات'],
+    actives: 'فیلترهای UVA/UVB، زینک PCA، عصاره گیاهی کنترل سبوم',
+    howto: 'صبح‌ها ۱۵ دقیقه قبل از خروج؛ هر ۲ تا ۳ ساعت تمدید شود.',
+    keywords: ['proderma', 'sunscreen', 'acne', 'spf50', 'پرودرما', 'ضدآفتاب', 'آکنه', 'فاقد چربی'],
+  },
+  {
+    id: 'ir-medisan-sun-oilfree',
+    name: 'کرم ژل ضدآفتاب بی‌رنگ مدیسان SPF40 (پوست چرب)',
+    brand: 'مدیسان (Medisan)',
+    origin: 'iran',
+    cat: 'ضدآفتاب',
+    skin: 'چرب و مستعد جوش',
+    concerns: ['ضدآفتاب', 'بی‌رنگ', 'سبک', 'چربی'],
+    actives: 'فیلترهای UVA/UVB، نیاسینامید، آنتی‌اکسیدان ویتامین E',
+    howto: 'روزانه ۱۵ دقیقه قبل از آفتاب؛ مناسب زیر آرایش و پوست‌های مستعد جوش.',
+    keywords: ['medisan', 'sunscreen', 'gel', 'oil free', 'مدیسان', 'ضدآفتاب', 'بی رنگ', 'چرب'],
+  },
+  {
+    id: 'ir-cyspersa-cysteamine',
+    name: 'کرم ضدلک سیستئامین سیسپرسا (مدیپرا)',
+    brand: 'سیسپرسا (Cyspersa)',
+    origin: 'iran',
+    cat: 'سرم',
+    skin: 'لک‌دار، ملاسما و جای جوش (PIH)',
+    concerns: ['لک', 'PIH', 'ملاسما', 'روشن‌کننده'],
+    actives: 'سیستئامین ۵٪، نیاسینامید، آیزوبوتیل آمیدو تیازولیل رزورسینول',
+    howto: 'شب‌ها یک لایه نازک روی لک‌ها به مدت ۱۵ دقیقه و سپس شست‌وشو با شوینده ملایم؛ صبح ضدآفتاب الزامی.',
+    keywords: ['cyspersa', 'cysteamine', 'spot', 'pigment', 'سیسپرسا', 'سیستئامین', 'ضدلک', 'ملاسما', 'لک'],
+  },
+  {
+    id: 'ir-capilla-hair-mask',
+    name: 'ماسک موی کراتین و آرگان کاپیلا (بدون سولفات)',
+    brand: 'کاپیلا (Capilla)',
+    origin: 'iran',
+    cat: 'مراقبت مو',
+    skin: 'موهای دکلره، خشک و آسیب‌دیده',
+    concerns: ['مو', 'دکلره', 'آسیب‌دیده', 'نرم‌کننده'],
+    actives: 'کراتین هیدرولیز شده، روغن آرگان، پروویتامین B5',
+    howto: 'هفته‌ای ۲ بار فقط روی ساقه و نوک مو به مدت ۵ دقیقه؛ سپس آبکشی کامل.',
+    keywords: ['capilla', 'hair mask', 'keratin', 'argan', 'کاپیلا', 'ماسک مو', 'کراتین', 'دکلره'],
+  },
+  // ─── Extended International K-Beauty & EU Pharmacy Brands ───────────────
+  {
+    id: 'in-roundlab-birch-sun',
+    name: 'Birch Juice Moisturizing Sunscreen SPF50+ PA++++',
+    brand: 'Round Lab',
+    origin: 'intl',
+    cat: 'ضدآفتاب',
+    skin: 'مختلط، چرب و دهیدراته',
+    concerns: ['ضدآفتاب', 'آبرسان', 'سبک', 'بدون رد سفیدی'],
+    actives: 'Birch Sap، هیالورونیک اسید، نیاسینامید، فیلترهای کره‌ای UVA/UVB',
+    howto: 'صبح‌ها ۲ بند انگشت به‌عنوان آخرین قدم روتین صبح.',
+    keywords: ['round lab', 'birch', 'sunscreen', 'spf50', 'راند لب', 'ضدآفتاب', 'کره ای', 'آبرسان'],
+  },
+  {
+    id: 'in-torriden-divein-serum',
+    name: 'DIVE-IN Low Molecular Hyaluronic Acid Serum',
+    brand: 'Torriden',
+    origin: 'intl',
+    cat: 'سرم',
+    skin: 'انواع پوست (به‌ویژه دهیدراته و چرب)',
+    concerns: ['آبرسان', 'دهیدراته', 'سد پوستی', 'التهاب'],
+    actives: '5D Hyaluronic Acid، پانتنول (B5)، آلانتوئین، مالاکیت',
+    howto: 'صبح و شب ۲ تا ۳ قطره روی پوست کمی مرطوب قبل از مرطوب‌کننده.',
+    keywords: ['torriden', 'dive in', 'hyaluronic', 'serum', 'توریدن', 'سرم', 'هیالورونیک', 'آبرسان'],
+  },
+  {
+    id: 'in-axisy-darkspot-serum',
+    name: 'Dark Spot Correcting Glow Serum (Niacinamide 5%)',
+    brand: 'AXIS-Y',
+    origin: 'intl',
+    cat: 'سرم',
+    skin: 'چرب، مختلط و مستعد لک جای جوش',
+    concerns: ['لک', 'PIH', 'منافذ', 'روشنایی'],
+    actives: 'نیاسینامید ۵٪، اسکوالان، گلوتاتیون، سبوس برنج، پاپایا',
+    howto: 'صبح و شب ۲ تا ۳ قطره روی کل صورت یا نواحی دارای جای جوش.',
+    keywords: ['axis-y', 'axis y', 'dark spot', 'glow', 'niacinamide', 'اکسیس وای', 'سرم', 'ضدلک', 'نیاسینامید'],
+  },
+  {
+    id: 'in-tocobo-cotton-sunstick',
+    name: 'Cotton Soft Sun Stick SPF50+ PA++++',
+    brand: 'TOCOBO',
+    origin: 'intl',
+    cat: 'ضدآفتاب',
+    skin: 'چرب و مختلط',
+    concerns: ['ضدآفتاب', 'مات', 'تمدید ضدآفتاب'],
+    actives: 'عصاره پنبه، فیلترهای UVA/UVB، کمپلکس گیاهی ضدچربی',
+    howto: 'برای تمدید ضدآفتاب روی پوست یا آرایش هر ۲ تا ۳ ساعت بکشید.',
+    keywords: ['tocobo', 'sun stick', 'spf50', 'توکوبو', 'ضدآفتاب', 'استیک', 'مات'],
+  },
+  {
+    id: 'in-avene-cleanance-gel',
+    name: 'Cleanance Cleansing Gel (پوست چرب و حساس)',
+    brand: 'Avène',
+    origin: 'intl',
+    cat: 'شوینده',
+    skin: 'چرب، حساس و مستعد جوش',
+    concerns: ['جوش', 'چربی', 'حساس', 'کومدون'],
+    actives: 'Comedoclastin، آب چشمه اون، زینک گلوکونات',
+    howto: 'صبح و شب روی پوست مرطوب ماساژ و آبکشی کنید.',
+    keywords: ['avene', 'cleanance', 'cleanser', 'gel', 'اون', 'شوینده', 'کلینانس', 'جوش', 'چرب'],
+  },
+  {
+    id: 'in-ducray-keracnyl-pp',
+    name: 'Keracnyl PP+ Anti-Blemish Cream',
+    brand: 'Ducray',
+    origin: 'intl',
+    cat: 'ضدجوش',
+    skin: 'چرب، آکنه‌ای و مستعد جای جوش',
+    concerns: ['جوش', 'لک', 'PIH', 'التهاب'],
+    actives: 'Myrtacine، نیاسینامید (ویتامین PP)، Celastrol',
+    howto: 'صبح و شب روی پوست تمیز؛ برای کاهش قرمزی و جای جوش التهابی بسیار مفید.',
+    keywords: ['ducray', 'keracnyl', 'acne', 'دوکری', 'کراکنل', 'ضدجوش', 'آکنه', 'لک'],
+  },
+  {
+    id: 'in-vichy-mineral89',
+    name: 'Minéral 89 Hyaluronic Acid Booster Serum',
+    brand: 'Vichy',
+    origin: 'intl',
+    cat: 'سرم',
+    skin: 'انواع پوست (حتی حساس و چرب)',
+    concerns: ['آبرسان', 'سد پوستی', 'حساس'],
+    actives: '۸۹٪ آب معدنی آتشفشانی ویشی، هیالورونیک اسید خالص',
+    howto: 'صبح و شب ۱ تا ۲ پمپ روی پوست تمیز به عنوان اولین قدم بعد از شست‌وشو.',
+    keywords: ['vichy', 'mineral 89', 'serum', 'hyaluronic', 'ویشی', 'مینرال 89', 'سرم', 'آبرسان'],
+  },
+  {
+    id: 'in-eucerin-dermo-purifyer',
+    name: 'DermoPure Oil Control Triple Effect Serum (Thiamidol)',
+    brand: 'Eucerin',
+    origin: 'intl',
+    cat: 'سرم',
+    skin: 'چرب و دارای جای جوش تیره (PIH)',
+    concerns: ['لک', 'PIH', 'جوش', 'مات'],
+    actives: 'Thiamidol انحصاری، سالیسیلیک اسید، Licochalcone A',
+    howto: 'صبح یا شب (حداکثر ۲ بار در روز) همراه با ضدآفتاب؛ با رتینوئید همزمان نشود.',
+    keywords: ['eucerin', 'dermopure', 'thiamidol', 'serum', 'اوسرین', 'درموپیور', 'تیامیدول', 'ضدلک', 'جوش'],
+  },
+  {
+    id: 'in-cetaphil-oily-cleanser',
+    name: 'Oily Skin Cleanser (ژل شوینده ملایم پوست چرب و مختلط)',
+    brand: 'Cetaphil',
+    origin: 'intl',
+    cat: 'شوینده',
+    skin: 'چرب، مختلط و حساس',
+    concerns: ['چربی', 'منافذ', 'ملایم', 'سد پوستی'],
+    actives: 'نیاسینامید، پانتنول (B5)، گلیسیرین',
+    howto: 'صبح و شب با آب ولرم روی صورت ماساژ و آبکشی کنید.',
+    keywords: ['cetaphil', 'oily', 'cleanser', 'ستافیل', 'شوینده', 'پوست چرب', 'ملایم'],
+  },
+  {
+    id: 'in-klairs-freshly-juiced-vitc',
+    name: 'Freshly Juiced Vitamin Drop (سرم ویتامین C ۵٪ ملایم)',
+    brand: 'Dear, Klairs',
+    origin: 'intl',
+    cat: 'سرم',
+    skin: 'مختلط، حساس و دارای لک',
+    concerns: ['لک', 'PIH', 'روشنایی', 'آنتی‌اکسیدان'],
+    actives: 'اسید اسکوربیک ۵٪، عصاره سنتلا، یوزو',
+    howto: 'صبح‌ها ۲ تا ۳ قطره روی پوست تمیز، سپس مرطوب‌کننده و ضدآفتاب SPF50.',
+    keywords: ['klairs', 'vitamin c', 'serum', 'کلرز', 'ویتامین سی', 'سرم', 'روشن کننده'],
+  },
+  {
+    id: 'in-kerastase-resistance-serum',
+    name: 'Résistance Sérum Thérapiste (سرم ترمیم‌کننده موی دکلره)',
+    brand: 'Kérastase',
+    origin: 'intl',
+    cat: 'مراقبت مو',
+    skin: 'موهای دکلره و به‌شدت آسیب‌دیده',
+    concerns: ['مو', 'دکلره', 'آسیب‌دیده', 'حرارت'],
+    actives: 'FIBRA-KAP، اسیدهای آمینه، محافظ حرارتی تا ۲۳۰ درجه',
+    howto: '۱ تا ۲ پمپ روی ساقه و نوک موی نم‌دار (هرگز روی پوست سر چرب نزنید).',
+    keywords: ['kerastase', 'resistance', 'therapiste', 'hair serum', 'کراستاس', 'سرم مو', 'دکلره', 'آسیب دیده'],
+  },
 ]
 
 const normText = (s: string) =>
@@ -842,14 +1132,23 @@ export function searchBeautyCatalog(
     )
     let score = 0
     if (hay.includes(q)) score += 12
+    let matchedToks = 0
+    let matchedStrong = false
     for (const tok of tokens) {
       if (hay.includes(tok)) {
-        score += 4
-        if (normText(item.name).includes(tok)) score += 3
-        if (normText(item.brand).includes(tok)) score += 3
-        if (normText(item.cat).includes(tok)) score += 2
+        matchedToks++
+        const inName = normText(item.name).includes(tok)
+        const inBrand = normText(item.brand).includes(tok)
+        const inCat = normText(item.cat).includes(tok)
+        if (tok.length >= 3 || inCat) matchedStrong = true
+        score += tok.length >= 3 ? 4 : 2
+        if (inName) score += 3
+        if (inBrand) score += 3
+        if (inCat) score += 2
       }
     }
+    if (tokens.length >= 2 && matchedToks === 1 && !matchedStrong) score = 0
+    if (tokens.length >= 2 && matchedToks === tokens.length) score += 5
     if (score > 0) scored.push({ item, score })
   }
 
@@ -857,4 +1156,203 @@ export function searchBeautyCatalog(
     .sort((a, b) => b.score - a.score)
     .slice(0, limit)
     .map((x) => x.item)
+}
+
+export interface LocalBeautyRecommendation {
+  name: string
+  brand: string
+  origin: BeautyOrigin
+  cat: string
+  skin: string
+  actives: string
+  howto: string
+  why: string
+  step?: string
+  when?: 'am' | 'pm' | 'both'
+}
+
+export interface LocalBeautyRoutineResult {
+  answer: string
+  am: LocalBeautyRecommendation[]
+  pm: LocalBeautyRecommendation[]
+  weeklyTips: string[]
+  hairTips: string[]
+}
+
+function toRec(
+  item: BeautyCatalogItem,
+  why: string,
+  extra?: { step?: string; when?: 'am' | 'pm' | 'both' }
+): LocalBeautyRecommendation {
+  return {
+    name: item.name,
+    brand: item.brand,
+    origin: item.origin,
+    cat: item.cat,
+    skin: item.skin,
+    actives: item.actives,
+    howto: item.howto,
+    why,
+    step: extra?.step,
+    when: extra?.when,
+  }
+}
+
+export function buildLocalBeautyRoutine(
+  skinType = 'چرب و مختلط',
+  origin: 'all' | BeautyOrigin = 'all',
+  currentProducts: string[] = []
+): LocalBeautyRoutineResult {
+  const ownedNorm = currentProducts.map((p) => normText(p)).filter(Boolean)
+  const pool = BEAUTY_CATALOG.filter(
+    (item) => (origin === 'all' || item.origin === origin) && !isForbiddenBrand(`${item.name} ${item.brand}`)
+  )
+  const fallbackPool = BEAUTY_CATALOG.filter((item) => !isForbiddenBrand(`${item.name} ${item.brand}`))
+
+  const usedIds = new Set<string>()
+  const pick = (cats: string[], preferKeywords: string[] = [], allowOwned = false): BeautyCatalogItem | undefined => {
+    const search = (src: BeautyCatalogItem[], skipOwned: boolean) => {
+      const candidates = src.filter((item) => {
+        if (usedIds.has(item.id)) return false
+        const catNorm = normText(item.cat)
+        if (!cats.some((c) => catNorm.includes(normText(c)))) return false
+        if (skipOwned) {
+          const itemName = normText(`${item.brand} ${item.name}`)
+          if (ownedNorm.some((ow) => ow.length > 3 && itemName.includes(ow))) return false
+        }
+        return true
+      })
+      if (!candidates.length) return undefined
+      if (!preferKeywords.length) return candidates[0]
+      const scored = candidates.map((item) => {
+        const hay = normText(`${item.name} ${item.actives} ${item.concerns.join(' ')} ${item.keywords.join(' ')}`)
+        let sc = 0
+        for (const kw of preferKeywords) {
+          if (hay.includes(normText(kw))) sc += 3
+        }
+        if (skinType && normText(item.skin).includes(normText(skinType.split(' ')[0] || ''))) sc += 2
+        return { item, sc }
+      })
+      scored.sort((a, b) => b.sc - a.sc)
+      return scored[0]?.item
+    }
+
+    const found =
+      search(pool, !allowOwned) ||
+      search(pool, false) ||
+      search(fallbackPool, !allowOwned) ||
+      search(fallbackPool, false)
+    if (found) usedIds.add(found.id)
+    return found
+  }
+
+  const am: LocalBeautyRecommendation[] = []
+  const pm: LocalBeautyRecommendation[] = []
+
+  const amWash = pick(['شوینده'], ['ملایم', 'پوست چرب', 'سالیسیلیک'])
+  if (amWash) am.push(toRec(amWash, 'پاک‌سازی ملایم چربی شبانه بدون آسیب به سد دفاعی پوست.', { step: '۱. شوینده', when: 'am' }))
+
+  const amSerum = pick(['سرم'], ['نیاسینامید', 'ویتامین c', 'روشنایی', 'منافذ'])
+  if (amSerum) am.push(toRec(amSerum, 'کمک به کنترل منافذ، کاهش براقی و کمرنگ‌کردن جای لک (PIH).', { step: '۲. سرم صبح', when: 'am' }))
+
+  const amMoist = pick(['مرطوب‌کننده', 'آبرسان'], ['فاقد چربی', 'ژل', 'چرب'])
+  if (amMoist) am.push(toRec(amMoist, 'آبرسانی سبک و غیرکومدوژنیک برای پوست مستعد جوش.', { step: '۳. مرطوب‌کننده', when: 'am' }))
+
+  const amSun = pick(['ضدآفتاب'], ['چرب', 'مات', 'بی‌رنگ', 'spf50'])
+  if (amSun) am.push(toRec(amSun, 'مهم‌ترین قدم برای پیشگیری از تیره‌ترشدن جای جوش و لک.', { step: '۴. ضدآفتاب', when: 'am' }))
+
+  const pmFirst = pick(['پاک‌کننده', 'میسلار'], ['میسلار', 'چرب', 'پاک‌کننده'])
+  if (pmFirst) pm.push(toRec(pmFirst, 'حل‌کردن ضدآفتاب و آلودگی روزانه در مرحلهٔ اول شست‌وشو.', { step: '۱. پاک‌کننده اول', when: 'pm' }))
+
+  const pmWash = pick(['شوینده'], ['سالیسیلیک', 'آکنه', 'کومدون'], true)
+  if (pmWash) pm.push(toRec(pmWash, 'کمک به تخلیهٔ منافذ و کنترل کومدون‌ها.', { step: '۲. شوینده', when: 'pm' }))
+
+  const pmActive = pick(['سرم', 'تونر', 'ضدجوش'], ['آزلائیک', 'سالیسیلیک', 'آداپالن', 'رتینول', 'bha'])
+  if (pmActive) pm.push(toRec(pmActive, 'اکتیو درمانی شبانه برای جوش‌های زیرپوستی، کومدون و جای لک.', { step: '۳. اکتیو شب', when: 'pm' }))
+
+  const pmMoist = pick(['مرطوب‌کننده', 'آبرسان', 'ترمیم'], ['سرامید', 'آبرسان', 'چرب', 'فاقد چربی'], true)
+  if (pmMoist) pm.push(toRec(pmMoist, 'حفظ رطوبت و کاهش احتمال تحریک هنگام مصرف اکتیوهای شبانه.', { step: '۴. مرطوب‌کننده', when: 'pm' }))
+
+  return {
+    answer: `این روتین کامل صبح و شب بر اساس نوع پوست «${skinType}» از بانک تخصصی برندهای ${
+      origin === 'iran' ? 'ایرانی داروخانه‌ای' : origin === 'intl' ? 'خارجی در دسترس ایران' : 'ایرانی و خارجی معتبر'
+    } LUNAR (بدون محصولات The Ordinary) چیده شده است.`,
+    am,
+    pm,
+    weeklyTips: [
+      'اکتیوهای قوی مثل سالیسیلیک اسید، رتینوئید/آداپالن و ویتامین C را هم‌زمان در یک نوبت لایه‌گذاری نکنید؛ شروع را از ۲ تا ۳ شب در هفته بگذارید.',
+      'صبح‌ها ضدآفتاب را به مقدار ۲ بند انگشت بزنید تا جای لک (PIH) تیره نشود.',
+      'در صورت خشکی یا پوسته‌ریزی، یک شب استراحت دهید و فقط شویندهٔ ملایم + مرطوب‌کننده استفاده کنید.',
+    ],
+    hairTips: [
+      'شامپوی کنترل چربی را فقط روی پوست سر بزنید و به ساقهٔ دکلره نمالید.',
+      'برای ساقهٔ آسیب‌دیده هفته‌ای ۱ تا ۲ بار از ماسک ترمیم‌کننده و سرم بدون آبکشی استفاده کنید.',
+    ],
+  }
+}
+
+export function recommendLocalBeautyProducts(
+  query: string,
+  skinType = 'چرب و مختلط',
+  origin: 'all' | BeautyOrigin = 'all',
+  currentProducts: string[] = [],
+  limit = 6
+): { answer: string; recommendations: LocalBeautyRecommendation[] } {
+  const ownedNorm = currentProducts.map((p) => normText(p)).filter(Boolean)
+  const hits = searchBeautyCatalog(query || skinType, origin, limit + 8)
+  const filtered = hits.filter((item) => {
+    const key = normText(`${item.brand} ${item.name}`)
+    return !ownedNorm.some((ow) => ow.length > 3 && key.includes(ow))
+  })
+  const finalPool = (filtered.length >= 2 ? filtered : hits).slice(0, limit)
+  const list = finalPool.map((item) =>
+    toRec(
+      item,
+      `مناسب برای ${item.skin} · هدف: ${item.concerns.slice(0, 3).join('، ')}`,
+      {
+        when: /ضدآفتاب|ویتامین c|ویتامین C/i.test(`${item.cat} ${item.name}`)
+          ? 'am'
+          : /رتین|آداپالن|بها|bha|شب/i.test(`${item.name} ${item.howto}`)
+            ? 'pm'
+            : 'both',
+      }
+    )
+  )
+  return {
+    answer: `پیشنهادهای زیر از بانک تخصصی محصولات ${
+      origin === 'iran' ? 'ایرانی داروخانه‌ای' : origin === 'intl' ? 'خارجی در دسترس ایران' : 'ایرانی و خارجی معتبر'
+    } LUNAR (بدون The Ordinary) انتخاب شده‌اند.`,
+    recommendations: list,
+  }
+}
+
+export function checkLocalRoutineInteractions(
+  currentProducts: string[],
+  skinType = 'چرب و مختلط'
+): string {
+  const all = normText(currentProducts.join(' '))
+  const hasRetinoid = /retinol|retinal|adapalene|tretinoin|رتین|آداپالن|دیفرین|ترتینوئین/.test(all)
+  const hasBha = /salicylic|bha|سالیسیلیک/.test(all)
+  const hasAha = /glycolic|lactic|mandelic|aha|گلیکولیک|لاکتیک|مندلیک/.test(all)
+  const hasVitC = /vitamin c|vit c|ascorbic|ویتامین c|ویتامین سی/.test(all)
+  const hasAzelaic = /azelaic|آزلائیک|پیگمنتا/.test(all)
+  const hasBp = /benzoyl|بنزوئیل/.test(all)
+  const hasSunscreen = /spf|sunscreen|ضدآفتاب|ضد آفتاب/.test(all)
+
+  const notes: string[] = []
+  notes.push(`بررسی علمی محلی برای ${currentProducts.length} محصول (پوست: ${skinType}):`)
+  if ((hasRetinoid && (hasBha || hasAha)) || (hasRetinoid && hasBp)) {
+    notes.push('• تداخل مهم: رتینوئید را در یک شب با اسیدهای لایه‌بردار (BHA/AHA) یا بنزوئیل پراکسید ترکیب نکنید؛ آن‌ها را در شب‌های متناوب مصرف کنید.')
+  }
+  if (hasVitC && (hasRetinoid || hasBha || hasAha)) {
+    notes.push('• تفکیک زمان: ویتامین C را ترجیحاً صبح‌ها و رتینوئید یا اسیدها را شب‌ها بزنید تا احتمال تحریک کاهش یابد.')
+  }
+  if (hasAzelaic) {
+    notes.push('• آزلائیک اسید ترکیب خوبی برای جای لک (PIH) و جوش است و معمولاً با نیاسینامید سازگار است.')
+  }
+  if (!hasSunscreen) {
+    notes.push('• کمبود کلیدی: در لیست فعلی ضدآفتاب دیده نمی‌شود! بدون ضدآفتاب SPF50 روزانه، درمان لک و مصرف اکتیوها نتیجه معکوس می‌دهد.')
+  }
+  notes.push('• ترتیب استاندارد: صبح (شوینده ← سرم ← مرطوب‌کننده ← ضدآفتاب) | شب (پاک‌کننده ← شوینده ← اکتیو ← مرطوب‌کننده).')
+  return notes.join('\n')
 }

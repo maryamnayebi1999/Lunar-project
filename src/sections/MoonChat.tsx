@@ -2,18 +2,21 @@ import { useEffect, useRef, useState } from 'react'
 import { useS, uid, Task, occurs, isDoneOn } from '../store'
 import { AREAS, catOf } from '../profile'
 import { buildProfileAiSnapshot } from '../profileApply'
-import { clean, parseWhen, areaOf, moodOf, moonPhase, affirm, parseToman, finCatOf, incCatOf } from '../moonbrain'
+import { clean, parseWhen, areaOf, moodOf, moonPhase, affirm, parseToman, finCatOf, incCatOf, parseJalaliDate, parseJalaliOccasion, parseNavigationIntent } from '../moonbrain'
 import { advice, monthStats, fmt as fmtT } from '../finlib'
 import { cachedWx, getWx, wxInfo, wxTip, Wx } from '../weather'
 import { phaseOn, timeline, segments, addPeriod, PHN } from '../cyclelib'
 import { todayIso, faDate, fa, dnOfIso, isoOf, d2j, MONTHS } from '../jalali'
 import { blip } from '../sound'
+import { apiFetchJson, shouldSkipRelativeApi } from '../api'
 
 type Act = { l: string; id: string; payload?: AiAction }
 type AiAction = {
   type:
     | 'add_task'
     | 'add_reminder'
+    | 'add_occasion'
+    | 'add_gift'
     | 'log_water'
     | 'log_sleep'
     | 'log_weight'
@@ -41,6 +44,15 @@ type AiAction = {
   zone?: string
   sub?: string
   habitName?: string
+  person?: string
+  occasionTitle?: string
+  giftDir?: 'idea' | 'given' | 'received'
+  month?: number
+  day?: number
+  year?: number
+  kind?: 'birthday' | 'anniversary' | 'celebration' | 'memorial' | 'other'
+  calendar?: 'jalali' | 'gregorian'
+  emoji?: string
 }
 type Msg = {
   r: 'u' | 'a'
@@ -129,14 +141,24 @@ export default function MoonChat({ go, opn, tab }: Nav) {
   }, [])
   useEffect(() => {
     let alive = true
-    fetch('/api/moon/status')
-      .then((r) => (r.ok ? r.json() : { configured: false }))
-      .then((d) => {
-        if (alive) setAiConfigured(Boolean(d?.configured))
-      })
-      .catch(() => {
-        if (alive) setAiConfigured(false)
-      })
+    if (shouldSkipRelativeApi()) {
+      setAiConfigured(false)
+      setAiMode(false)
+      return () => {
+        alive = false
+      }
+    }
+    void apiFetchJson<{ configured?: boolean }>('/api/moon/status', undefined, 5000).then((res) => {
+      if (!alive) return
+      if (res.ok) {
+        setAiConfigured(Boolean(res.data?.configured))
+      } else if (res.unavailable) {
+        setAiConfigured(false)
+        setAiMode(false)
+      } else {
+        setAiConfigured(false)
+      }
+    })
     return () => {
       alive = false
     }
@@ -213,6 +235,34 @@ export default function MoonChat({ go, opn, tab }: Nav) {
         .slice(0, 4)
         .map((p) => ({ title: p.title, deadline: p.deadline, daysLeft: dnOfIso(p.deadline) - t0 })),
       cachedWeather: wx ? { temp: wx.cur.temp, desc: wxInfo(wx.cur.code)[1] } : null,
+      todayJalali: {
+        jy: j.jy,
+        jm: j.jm,
+        jd: j.jd,
+        monthName: MONTHS[j.jm - 1],
+      },
+      occasionsCount: s.occasions.length,
+      upcomingOccasions: s.occasions.slice(0, 10).map((o) => ({
+        id: o.id,
+        title: o.title,
+        person: o.person || null,
+        kind: o.kind,
+        month: o.month,
+        monthName: o.calendar === 'jalali' ? MONTHS[o.month - 1] : o.month,
+        day: o.day,
+        year: o.year || null,
+      })),
+      giftsCount: s.gifts.length,
+      recentGifts: s.gifts.slice(0, 8).map((g) => ({
+        title: g.title,
+        person: g.person,
+        dir: g.dir,
+        price: g.price || null,
+      })),
+      currentlyReading: s.books.filter((b) => b.status === 'reading').map((b) => ({ title: b.title, progress: b.progress })),
+      skincareProductsCount: s.products.length,
+      recentSkincare: s.products.slice(0, 8).map((p) => ({ name: p.name, brand: p.brand, cat: p.cat })),
+      shoppingLists: s.lists.slice(0, 6).map((l) => ({ title: l.title, pending: l.items.filter((i) => !i.done).length })),
     }
   }
 
@@ -317,12 +367,82 @@ export default function MoonChat({ go, opn, tab }: Nav) {
         blip(760)
         return null
       }
-      case 'open_section':
-        if (act.section) opn?.(act.section)
+      case 'add_occasion': {
+        const title = (act.occasionTitle || act.title || '').trim()
+        if (!title) return null
+        let jm = act.month
+        let jd = act.day
+        let jy = act.year
+        if (!jm || !jd) {
+          const date = isIso(act.date) ? act.date : today
+          const j = d2j(dnOfIso(date))
+          jm = j.jm
+          jd = j.jd
+        }
+        jm = Math.max(1, Math.min(12, jm || 1))
+        jd = Math.max(1, Math.min(31, jd || 1))
+        const kind = (act.kind as any) || (title.includes('تولد') ? 'birthday' : title.includes('سالگرد') ? 'anniversary' : title.includes('جشن') ? 'celebration' : 'other')
+        const defaultEmoji = kind === 'birthday' ? '🎂' : kind === 'anniversary' ? '💍' : kind === 'celebration' ? '🎉' : '📅'
+        const occ = {
+          id: uid(),
+          title,
+          person: act.person?.trim() || undefined,
+          kind,
+          calendar: (act.calendar as any) || 'jalali',
+          month: jm,
+          day: jd,
+          year: jy && jy > 1300 && jy < 1500 ? jy : undefined,
+          yearly: true,
+          remindDays: 3,
+          emoji: act.emoji || defaultEmoji,
+        }
+        set((x) => ({ ...x, occasions: [occ, ...x.occasions] }))
+        blip(740)
+        return { l: '↩ برگردان مناسبت', id: 'u:occ:' + occ.id }
+      }
+      case 'add_gift': {
+        const title = (act.title || '').trim()
+        if (!title) return null
+        const date = isIso(act.date) ? act.date : today
+        const gift = {
+          id: uid(),
+          title,
+          person: act.person?.trim() || '',
+          dir: act.giftDir || ('idea' as const),
+          date,
+          occasionTitle: act.occasionTitle?.trim() || undefined,
+          price: act.amount && act.amount > 0 ? Math.round(act.amount) : undefined,
+          bought: act.giftDir === 'given',
+        }
+        set((x) => ({ ...x, gifts: [gift, ...x.gifts] }))
+        blip(740)
+        return { l: '↩ برگردان کادو', id: 'u:gift:' + gift.id }
+      }
+      case 'open_section': {
+        const raw = (act.section || '').trim().toLowerCase()
+        if (['calendar', 'occasions', 'journal', 'stickers', 'tasks', 'notes'].includes(raw)) {
+          go?.('study', raw === 'tasks' ? 'tasks' : raw)
+        } else if (raw === 'pomo' || raw === 'timer') {
+          go?.('workspace', 'timer')
+        } else if (raw === 'sleep' || raw === 'cycle') {
+          go?.('rest', raw)
+        } else if (raw === 'library' || raw === 'books') {
+          go?.('library')
+        } else if (raw === 'beauty' || raw === 'skincare') {
+          go?.('beauty')
+        } else if (raw === 'workspace' || raw === 'tasks_zone') {
+          go?.('workspace')
+        } else {
+          opn?.(raw)
+        }
         return null
-      case 'open_zone':
-        if (act.zone) go?.(act.zone, act.sub)
+      }
+      case 'open_zone': {
+        if (act.zone) {
+          go?.(act.zone.toLowerCase(), act.sub)
+        }
         return null
+      }
       case 'fetch_weather':
         void getWx(city, true)
           .then((w) => pushLocal([wxMsg(w)]))
@@ -540,6 +660,88 @@ export default function MoonChat({ go, opn, tab }: Nav) {
   const offlineBrain = (raw: string): Msg[] => {
     const t = clean(raw)
     if (!t) return []
+
+    // 1. Direct intelligent navigation across all app sections
+    const nav = parseNavigationIntent(t)
+    if (nav) {
+      if (nav.type === 'zone') {
+        go?.(nav.zone || 'study', nav.sub)
+      } else if (nav.sec) {
+        opn?.(nav.sec)
+      }
+      blip(520)
+      return [{
+        r: 'a',
+        t: `به بخش ${nav.label} منتقل شدی ✨`,
+        acts: nav.type === 'zone' && nav.sub
+          ? [{ l: `📌 باز کردن ${nav.label}`, id: `g:${nav.zone}:${nav.sub}` }]
+          : nav.type === 'zone'
+          ? [{ l: `📌 باز کردن ${nav.label}`, id: `z:${nav.zone}` }]
+          : [{ l: `📌 باز کردن ${nav.label}`, id: `o:${nav.sec}` }]
+      }]
+    }
+
+    // 2. Direct occasion & birthday registration with Jalali parsing
+    const tj = d2j(dnOfIso(today))
+    const occParsed = parseJalaliOccasion(t, tj.jy)
+    if (occParsed && (occParsed.month || occParsed.person || /(تولد|مناسبت|سالگرد|جشن|یادبود|عید)/.test(t))) {
+      const occ = {
+        id: uid(),
+        title: occParsed.title,
+        person: occParsed.person,
+        kind: occParsed.kind,
+        calendar: 'jalali' as const,
+        month: occParsed.month,
+        day: occParsed.day,
+        year: occParsed.year,
+        yearly: true,
+        remindDays: 3,
+        emoji: occParsed.emoji,
+      }
+      set((x) => ({ ...x, occasions: [occ, ...x.occasions] }))
+      blip(740)
+      return [{
+        r: 'a',
+        t: `🎉 مناسبت «${occ.title}» برای ${fa(occ.day)} ${MONTHS[occ.month - 1]}${occ.year ? ' ' + fa(occ.year) : ''} در تقویم و مناسبت‌ها ثبت شد!`,
+        acts: [
+          { l: '🎁 رفتن به مناسبت‌ها و کادوها', id: 'g:study:occasions' },
+          { l: '📅 مشاهده در تقویم', id: 'g:study:calendar' },
+          { l: '↩ برگردان مناسبت', id: 'u:occ:' + occ.id },
+        ]
+      }]
+    }
+
+    // 3. Direct gift registration
+    if (/(کادو|هدیه)/.test(t) && !/(تولد|مناسبت|سالگرد)/.test(t)) {
+      const amt = parseToman(t)
+      const isGiven = /(خریدم|دادم|فرستادم|ارسال کردم)/.test(t)
+      const isRecv = /(گرفتم|بهم دادن|دریافت کردم)/.test(t)
+      const dir = isGiven ? 'given' as const : isRecv ? 'received' as const : 'idea' as const
+      const pm = t.match(/(?:برای|واسه)\s+([^\s\d،,]+)/)
+      const person = pm ? pm[1] : ''
+      const cleanTitle = t.replace(/(?:برای|واسه)\s+[^\s\d،,]+/g, '').replace(/(?:کادو|هدیه|خریدم|گرفتم|ایده|ثبت کن|بذار|کن|رو|را)/g, '').trim()
+      const title = cleanTitle || (person ? `کادو برای ${person}` : 'ایده کادو')
+      const gift = {
+        id: uid(),
+        title,
+        person,
+        dir,
+        date: today,
+        price: amt > 0 ? amt : undefined,
+        bought: dir === 'given',
+      }
+      set((x) => ({ ...x, gifts: [gift, ...x.gifts] }))
+      blip(740)
+      return [{
+        r: 'a',
+        t: `🎁 کادو «${gift.title}»${gift.person ? ` برای ${gift.person}` : ''}${amt > 0 ? ` به مبلغ ${fmtT(amt)} تومان` : ''} ثبت شد!`,
+        acts: [
+          { l: '🎁 مشاهده در کادوها', id: 'g:study:occasions' },
+          { l: '↩ برگردان کادو', id: 'u:gift:' + gift.id },
+        ]
+      }]
+    }
+
     if (/^(?:یادداشت|ژورنال)\s*[:：]\s*(.+)/.test(t)) {
       const b = t.replace(/^(?:یادداشت|ژورنال)\s*[:：]\s*/, '')
       set((x) => ({ ...x, dayNotes: { ...x.dayNotes, [today]: (x.dayNotes[today] ? x.dayNotes[today] + '\n' : '') + b } }))
@@ -610,7 +812,7 @@ export default function MoonChat({ go, opn, tab }: Nav) {
     if (/برنامه( ?ی)? ?امروز|برنامه ?ریزی/.test(t)) return [planDay()]
     if (/قدم بعدی|بعدش چ/.test(t)) return [nextStep()]
     if (/فراموش|غافل/.test(t)) return [neglected()]
-    if (/گزارش|مرور هفته|هفته/.test(t)) return [week()]
+    if (/(?:مرور هفته|گزارش هفتگی|گزارش هفته|ریویو هفته)/.test(t)) return [week()]
     if (/خسته|استرس|حالم (بد|خوب نیست)/.test(t)) return [tired()]
     const w = parseWhen(t, today)
     if (w.title && (w.dateWord || w.time || /(اضافه|ثبت|بساز|بنویس|بذار|تسک)/.test(t))) {
@@ -626,7 +828,7 @@ export default function MoonChat({ go, opn, tab }: Nav) {
       })
       return [{ r: 'a', t: `✅ اضافه شد: «${w.title}» — ${faDate(w.iso)}`, acts: [{ l: '↩ برگردان', id: 'u:task:' + id }] }]
     }
-    return [{ r: 'a', t: 'در حالت آفلاین کامل متوجه نشدم 🌙 می‌توانی حالت هوش مصنوعی را روشن کنی یا از دکمه‌ها استفاده کنی.', acts: [{ l: '❓ راهنما', id: 'q:help' }] }]
+    return [{ r: 'a', t: 'در حالت آفلاین متوجه نشدم 🌙 می‌توانی حالت هوش مصنوعی را بررسی کنی یا از دکمه‌های زیر استفاده کنی.', acts: [{ l: '❓ راهنما', id: 'q:help' }] }]
   }
 
   const pushLocal = (m: Msg[]) => {
@@ -643,33 +845,61 @@ export default function MoonChat({ go, opn, tab }: Nav) {
     setBusy(true)
     try {
       const history = msgs.filter((m) => !m.err).slice(-10).map((m) => ({ r: m.r, t: m.t }))
-      const res = await fetch('/api/moon/chat', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          message: userText,
-          history,
-          context: buildContext(),
-        }),
-      })
-      const data = await res.json().catch(() => ({}))
+      const res = await apiFetchJson<{
+        reply?: string
+        items?: string[]
+        actions?: AiAction[]
+        error?: string
+      }>(
+        '/api/moon/chat',
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            message: userText,
+            history,
+            context: buildContext(),
+          }),
+        },
+        32000
+      )
       if (!res.ok) {
+        if (res.unavailable) {
+          setAiConfigured(false)
+          setAiMode(false)
+          const localReplies = offlineBrain(userText)
+          setMsgs((a) => [
+            ...a,
+            ...localReplies.map((m, idx) =>
+              idx === 0
+                ? {
+                    ...m,
+                    t: `${m.t}\n\n(نسخهٔ استاتیک GitHub Pages سرور هوش مصنوعی متصل ندارد؛ این پاسخ به‌صورت محلی روی دستگاه پردازش شد.)`,
+                  }
+                : m
+            ),
+          ].slice(-40))
+          blip(520)
+          return
+        }
         setMsgs((a) => [
           ...a,
           {
             r: 'a',
             err: true,
-            t: data?.error || 'در ارتباط با هوش مصنوعی خطایی رخ داد. دوباره تلاش کنید.',
+            t: res.error || 'در ارتباط با هوش مصنوعی خطایی رخ داد. دوباره تلاش کنید.',
             acts: [{ l: '🔄 استفاده موقت از حالت آفلاین', id: 'm:offline' }],
           },
         ])
         return
       }
-      const aiActs: AiAction[] = Array.isArray(data?.actions) ? data.actions : []
+      const data = res.data || {}
+      const aiActs: AiAction[] = Array.isArray(data.actions) ? data.actions : []
       const uiActs: Act[] = []
       for (const act of aiActs) {
         if (!act || typeof act.type !== 'string') continue
-        if (act.autoApply) {
+        const shouldAuto = act.autoApply || ['open_section', 'open_zone', 'add_occasion', 'add_gift'].includes(act.type)
+        if (shouldAuto) {
           const undoAct = executeAction(act)
           if (undoAct) uiActs.push(undoAct)
         } else {
@@ -685,23 +915,13 @@ export default function MoonChat({ go, opn, tab }: Nav) {
         {
           r: 'a' as const,
           ai: true,
-          t: typeof data?.reply === 'string' && data.reply.trim() ? data.reply : 'پاسخی دریافت نشد.',
-          items: Array.isArray(data?.items) ? data.items : [],
+          t: typeof data.reply === 'string' && data.reply.trim() ? data.reply : 'پاسخی دریافت نشد.',
+          items: Array.isArray(data.items) ? data.items : [],
           acts: uiActs,
         },
       ].slice(-40))
       setAiConfigured(true)
       blip(620)
-    } catch {
-      setMsgs((a) => [
-        ...a,
-        {
-          r: 'a',
-          err: true,
-          t: 'اتصال به سرور برقرار نشد. لطفاً دوباره امتحان کنید یا موقتاً به حالت آفلاین بروید.',
-          acts: [{ l: '🔄 حالت آفلاین', id: 'm:offline' }],
-        },
-      ])
     } finally {
       setBusy(false)
     }
@@ -805,6 +1025,8 @@ export default function MoonChat({ go, opn, tab }: Nav) {
       if (a === 'per') set((x) => ({ ...x, cycles: x.cycles.filter((q) => q.id !== b) }))
       if (a === 'task') set((x) => ({ ...x, tasks: x.tasks.filter((q) => q.id !== b) }))
       if (a === 'rem') set((x) => ({ ...x, reminders: x.reminders.filter((q) => q.id !== b) }))
+      if (a === 'occ') set((x) => ({ ...x, occasions: x.occasions.filter((q) => q.id !== b) }))
+      if (a === 'gift') set((x) => ({ ...x, gifts: x.gifts.filter((q) => q.id !== b) }))
       pushLocal([{ r: 'a', t: 'برگردانده شد ↩' }])
     }
   }
@@ -873,7 +1095,9 @@ export default function MoonChat({ go, opn, tab }: Nav) {
 
       {aiMode && aiConfigured === false && (
         <div className="mn-banner">
-          کلید هوش مصنوعی در سرور تنظیم نشده است. می‌توانید موقتاً به حالت آفلاین بروید یا کلید را در Settings &gt; Secrets تنظیم کنید.
+          {shouldSkipRelativeApi()
+            ? 'هوش مصنوعی فقط در محیط AI Studio فعال است؛ در این نسخه می‌توانی از دستیار آفلاین استفاده کنی.'
+            : 'سرور هوش مصنوعی در دسترس نیست یا کلید GEMINI_API_KEY در تنظیمات AI Studio ست نشده است؛ می‌توانی از حالت آفلاین استفاده کنی.'}
         </div>
       )}
 
@@ -947,6 +1171,8 @@ export default function MoonChat({ go, opn, tab }: Nav) {
           🎙
         </button>
         <input
+          type="text"
+          className="mn-input"
           value={txt}
           onChange={(e) => setTxt(e.target.value)}
           placeholder={aiMode ? 'با دستیار ماه گفتگو کن یا کاری ثبت کن…' : 'حالت آفلاین: فردا ساعت ۱۰ مرور مقاله…'}

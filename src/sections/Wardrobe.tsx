@@ -1,5 +1,6 @@
 import { useMemo, useState } from 'react'
 import { useS, uid, WardrobeCat, WardrobeItem, WardrobeSeason, Outfit } from '../store'
+import { apiFetchJson } from '../api'
 import { fa, todayIso } from '../jalali'
 import { confetti, fileToDataURL } from '../ui'
 import { blip } from '../sound'
@@ -225,20 +226,28 @@ export default function Wardrobe({
     setAnalyzeBusy(true)
     setAnalyzeErr('')
     try {
-      const r = await fetch('/api/wardrobe/analyze', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          imageBase64: parsed.base64,
-          mimeType: parsed.mimeType,
-          hint: fName.trim(),
-        }),
-      })
-      const data = (await r.json().catch(() => ({}))) as Partial<WardrobeItem> & { error?: string }
-      if (!r.ok) {
-        setAnalyzeErr(data.error || 'تحلیل عکس انجام نشد.')
+      const res = await apiFetchJson<Partial<WardrobeItem> & { error?: string }>(
+        '/api/wardrobe/analyze',
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            imageBase64: parsed.base64,
+            mimeType: parsed.mimeType,
+            hint: fName.trim(),
+          }),
+        },
+        32000
+      )
+      if (!res.ok) {
+        setAnalyzeErr(
+          res.unavailable
+            ? 'تحلیل خودکار عکس با هوش مصنوعی فقط در محیط AI Studio فعال است؛ می‌توانی مشخصات لباس را دستی وارد کنی.'
+            : res.error || 'تحلیل عکس انجام نشد.'
+        )
         return
       }
+      const data = res.data || {}
       if (data.name) setFName(data.name)
       if (data.cat) setFCat(data.cat)
       if (data.color) setFColor(data.color)
@@ -247,8 +256,6 @@ export default function Wardrobe({
       if (data.brand) setFBrand(data.brand)
       if (data.notes) setFNotes(data.notes)
       blip(760)
-    } catch {
-      setAnalyzeErr('ارتباط با سرور هوش مصنوعی برقرار نشد.')
     } finally {
       setAnalyzeBusy(false)
     }
@@ -459,33 +466,39 @@ export default function Wardrobe({
     setSearchRaw('')
     setSearchSources([])
     try {
-      const r = await fetch('/api/wardrobe/search', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          query,
-          season: searchSeason,
-          occasion: searchOccasion,
-        }),
-      })
-      const data = (await r.json().catch(() => ({}))) as {
+      const res = await apiFetchJson<{
         summary?: string
         ideas?: SearchIdea[]
         rawText?: string
         sources?: SearchSource[]
         error?: string
-      }
-      if (!r.ok) {
-        setSearchErr(data.error || 'جست‌وجوی اینترنتی انجام نشد.')
+      }>(
+        '/api/wardrobe/search',
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            query,
+            season: searchSeason,
+            occasion: searchOccasion,
+          }),
+        },
+        32000
+      )
+      if (!res.ok) {
+        setSearchErr(
+          res.unavailable
+            ? 'جست‌وجوی اینترنتی استایل با هوش مصنوعی فقط در محیط AI Studio فعال است.'
+            : res.error || 'جست‌وجوی اینترنتی انجام نشد.'
+        )
         return
       }
+      const data = res.data || {}
       setSearchSummary(data.summary || '')
       setSearchIdeas(Array.isArray(data.ideas) ? data.ideas : [])
       setSearchRaw(data.rawText || '')
       setSearchSources(Array.isArray(data.sources) ? data.sources : [])
       blip(680)
-    } catch {
-      setSearchErr('اتصال به سرور برقرار نشد.')
     } finally {
       setSearchBusy(false)
     }
@@ -553,23 +566,47 @@ export default function Wardrobe({
     setStylistErr('')
     try {
       const parsedImg = stylistPhoto ? parseDataUrlImage(stylistPhoto) : null
-      const r = await fetch('/api/wardrobe/stylist', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          message,
-          occasion: stylistOcc,
-          weather: stylistWeather,
-          items: summarizeClosetForAi(s.wardrobe, 45),
-          imageBase64: parsedImg?.base64 || '',
-          mimeType: parsedImg?.mimeType || 'image/jpeg',
-        }),
-      })
-      const data = (await r.json().catch(() => ({}))) as Partial<StylistResult> & { error?: string }
-      if (!r.ok) {
-        setStylistErr(data.error || 'پاسخ استایلیست دریافت نشد.')
+      const res = await apiFetchJson<Partial<StylistResult> & { error?: string }>(
+        '/api/wardrobe/stylist',
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            message,
+            occasion: stylistOcc,
+            weather: stylistWeather,
+            items: summarizeClosetForAi(s.wardrobe, 45),
+            imageBase64: parsedImg?.base64 || '',
+            mimeType: parsedImg?.mimeType || 'image/jpeg',
+          }),
+        },
+        32000
+      )
+      if (!res.ok) {
+        if (res.unavailable) {
+          const picked = pickSmartOutfitIds(s.wardrobe, { occasion: stylistOcc, seed: Date.now() })
+          if (picked.length > 0) {
+            setStylistRes({
+              reply: 'سرور هوش مصنوعی روی GitHub Pages متصل نیست؛ این ست هماهنگ به‌صورت محلی از بین لباس‌های ثبت‌شده در کمد تو انتخاب شد.',
+              outfitName: `ست محلی ${stylistOcc}`,
+              occasion: stylistOcc,
+              recommendedItemIds: picked,
+              stylingTips: [
+                'برای تعادل بصری، رنگ‌های خنثی را با یک رنگ تاکیدی یا اکسسوری شاخص ترکیب کن.',
+                'در صورت نیاز می‌توانی از بخش «چیدمان ست» آیتم‌ها را با سلیقه خودت جابه‌جا کنی.',
+              ],
+              missingPieceSuggestion: '',
+            })
+            blip(740)
+            return
+          }
+          setStylistErr('سرور استایلیست هوشمند روی GitHub Pages متصل نیست؛ ابتدا چند لباس به کمد اضافه کن تا سیستم محلی برایت ست بسازد.')
+          return
+        }
+        setStylistErr(res.error || 'پاسخ استایلیست دریافت نشد.')
         return
       }
+      const data = res.data || {}
       setStylistRes({
         reply: data.reply || '',
         outfitName: data.outfitName || 'ست پیشنهادی استایلیست',
@@ -579,8 +616,6 @@ export default function Wardrobe({
         missingPieceSuggestion: data.missingPieceSuggestion || '',
       })
       blip(740)
-    } catch {
-      setStylistErr('ارتباط با سرور استایلیست برقرار نشد.')
     } finally {
       setStylistBusy(false)
     }

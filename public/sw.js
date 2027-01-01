@@ -1,4 +1,4 @@
-const C = 'lunar-v13';
+const C = 'lunar-v18';
 
 const CORE_ASSETS = [
   './',
@@ -67,7 +67,13 @@ self.addEventListener('fetch', e => {
   const r = e.request;
   if (r.method !== 'GET') return;
   const u = new URL(r.url);
-  if (u.origin !== location.origin || u.pathname.startsWith('/api/')) return;
+  if (
+    u.origin !== location.origin ||
+    u.pathname.startsWith('/api/') ||
+    u.pathname.startsWith('/@vite/') ||
+    u.pathname.startsWith('/src/') ||
+    u.pathname.startsWith('/node_modules/')
+  ) return;
 
   // Handle byte-range requests for cached local audio safely (needed on Safari/iOS)
   if (r.headers.has('range') && /\/audio\/amb-[a-z]+\.mp3$/i.test(u.pathname)) {

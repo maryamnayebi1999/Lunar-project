@@ -687,6 +687,17 @@ export const ICONS: Record<string, () => JSX.Element> = {
       <Sp x={12} y={19} r={3.4} />
     </g>
   ),
+  gift: () => (
+    <g {...O}>
+      <rect x="11" y="28" width="42" height="27" rx="5" fill="url(#icP)" />
+      <rect x="8" y="20" width="48" height="10" rx="4" fill="url(#icL)" />
+      <rect x="28" y="20" width="8" height="35" fill="url(#icGold)" />
+      <path d="M32 20 C24 8 12 10 16 18 C18 22 26 20 32 20 Z" fill="url(#icGold)" />
+      <path d="M32 20 C40 8 52 10 48 18 C46 22 38 20 32 20 Z" fill="url(#icGold)" />
+      <Sp x={53} y={12} r={4.4} />
+      <Sp x={12} y={13} r={3.2} />
+    </g>
+  ),
 }
 
 export const ICON_KEYS: [string, string][] = [
@@ -698,12 +709,12 @@ export const ICON_KEYS: [string, string][] = [
   ['hourglass', 'ساعت شنی'], ['candle', 'شمع'], ['tomato', 'پومودورو'], ['chart', 'نمودار'],
   ['planet', 'سیاره'], ['flower', 'گل چرخه'], ['sakura', 'شکوفه تمرکز'], ['cinema', 'لونارفلیکس'],
   ['coin', 'سکه ماه'], ['trophy', 'جام نشان‌ها'], ['quest', 'شمشیر ماجراجویی'], ['home', 'خانه جادویی'],
-  ['water', 'قطره آب'], ['breath', 'تنفس آرام'], ['wardrobe', 'کمد لباس'],
+  ['water', 'قطره آب'], ['breath', 'تنفس آرام'], ['wardrobe', 'کمد لباس'], ['gift', 'کادو و مناسبت'],
 ]
 
 export const iconOf = (zone: string, sub: string): string => {
   const m: Record<string, string> = {
-    calendar: 'calendar', tasks: 'scroll', journal: 'bookdeco', stickers: 'star', notes: 'envelope',
+    calendar: 'calendar', occasions: 'gift', tasks: 'scroll', journal: 'bookdeco', stickers: 'star', notes: 'envelope',
     reading: 'openbook', toread: 'books', done: 'gemcheck', fav: 'heart', add: 'potionplus',
     goals: 'crystal', products: 'potion', am: 'sun', pm: 'moon', skin: 'mirror', inspo: 'frame',
     wish: 'gem', reorder: 'cauldron', expiry: 'hourglass', timer: zone === 'workspace' ? 'tomato' : 'candle',
@@ -715,7 +726,7 @@ export const iconOf = (zone: string, sub: string): string => {
 
 export const menuIconKey = (id: string): string => {
   const m: Record<string, string> = {
-    universe: 'planet', journal: 'bookdeco', calendar: 'calendar', widgets: 'widgets', habits: 'habits',
+    universe: 'planet', journal: 'bookdeco', calendar: 'calendar', occasions: 'gift', widgets: 'widgets', habits: 'habits',
     lists: 'lists', companion: 'moon', quest: 'quest', player: 'music', review: 'review', achievements: 'trophy',
     study: 'bookdeco', workspace: 'desk', focusroom: 'sakura', pomo: 'tomato', library: 'books', goals: 'goal',
     sleep: 'candle', cycle: 'flower', beauty: 'mirror', wardrobe: 'wardrobe', health: 'health', insights: 'insights',

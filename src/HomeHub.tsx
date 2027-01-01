@@ -137,13 +137,15 @@ export default function HomeHub({
   }
 
   const applyProfile = () => {
+    let notice = ''
     set((x) => {
       const { next, summary } = applyMasterProfile(x, uid)
-      setProfileNotice(
-        `✓ پروفایل رویا اعمال شد: +${fa(summary.addedGoals)} هدف، +${fa(summary.addedHabits)} عادت، +${fa(summary.addedProducts)} محصول`
-      )
+      notice = `✓ پروفایل رویا اعمال شد: +${fa(summary.addedGoals)} هدف، +${fa(summary.addedHabits)} عادت، +${fa(summary.addedProducts)} محصول`
       return next
     })
+    window.setTimeout(() => {
+      if (notice) setProfileNotice(notice)
+    }, 0)
     blip(780)
     confetti()
   }

@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import { useS, uid } from '../store'
+import { apiFetchJson } from '../api'
 import { fa } from '../jalali'
 import { Stats, Ring, Stat, Empty, confetti } from '../ui'
 import { blip } from '../sound'
@@ -184,8 +185,13 @@ export default function DietPlanner() {
       let trQ = ''
       let srvHandled = false
 
-      try {
-        const r = await fetch('/api/diet/discover', {
+      const res = await apiFetchJson<{
+        recipes?: RecipeItem[]
+        translatedQuery?: string
+        error?: string
+      }>(
+        '/api/diet/discover',
+        {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -195,25 +201,26 @@ export default function DietPlanner() {
             mode,
             excludeTitles: exclude,
           }),
-        })
-        const data = await r.json().catch(() => ({}))
-        if (r.ok && Array.isArray(data.recipes)) {
-          recipes = data.recipes
-          trQ = data.translatedQuery || ''
-          srvHandled = true
-        } else if (mode === 'ai') {
-          setErr(data.error || 'پاسخی از هوش مصنوعی دریافت نشد. جست‌وجوی اینترنت زنده را امتحان کن.')
-          return
-        }
-      } catch {
-        if (mode === 'ai') {
-          setErr('سرور هوش مصنوعی در دسترس نیست. از جست‌وجوی اینترنت زنده استفاده کن.')
-          return
-        }
+        },
+        32000
+      )
+      if (res.ok && res.data && Array.isArray(res.data.recipes)) {
+        recipes = res.data.recipes
+        trQ = res.data.translatedQuery || ''
+        srvHandled = true
+      } else if (mode === 'ai' && !res.unavailable) {
+        setErr(res.error || 'پاسخی از هوش مصنوعی دریافت نشد. جست‌وجوی اینترنت زنده را امتحان کن.')
+        return
+      } else if (mode === 'ai' && res.unavailable) {
+        const direct = await discoverDirectMealDb(searchQ.trim() ? 'web' : 'surprise', exclude)
+        recipes = direct.recipes
+        trQ = direct.translatedQuery
+        srvHandled = true
+        setErr('سرور هوش مصنوعی روی GitHub Pages متصل نیست؛ دستورهای زندهٔ زیر از TheMealDB دریافت شدند.')
       }
 
-      if (!srvHandled && mode !== 'ai') {
-        const direct = await discoverDirectMealDb(mode, exclude)
+      if (!srvHandled) {
+        const direct = await discoverDirectMealDb(mode === 'surprise' ? 'surprise' : 'web', exclude)
         recipes = direct.recipes
         trQ = direct.translatedQuery
       }

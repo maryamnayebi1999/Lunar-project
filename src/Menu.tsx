@@ -41,6 +41,8 @@ export default function AllMenu({
           ...s.goals.filter((g) => has(g.title)).slice(0, 3).map((g) => ({ k: 'g' + g.id, ik: 'goal', title: g.title, type: 'هدف', to: 'goals' })),
           ...s.habits.filter((h) => has(h.name)).slice(0, 3).map((h) => ({ k: 'h' + h.id, ik: 'habits', title: h.name, type: 'عادت', to: 'habits' })),
           ...s.lists.filter((l) => has(l.title, ...l.items.map((i) => i.text))).slice(0, 3).map((l) => ({ k: 'l' + l.id, ik: 'lists', title: l.title, type: 'لیست', to: 'lists' })),
+          ...s.occasions.filter((o) => has(o.title, o.person, o.note)).slice(0, 4).map((o) => ({ k: 'o' + o.id, ik: 'calendar', title: o.title, type: 'مناسبت', to: 'occasions' })),
+          ...s.gifts.filter((g) => has(g.title, g.person, g.occasionTitle, g.note)).slice(0, 4).map((g) => ({ k: 'gf' + g.id, ik: 'gift', title: g.title, type: 'کادو', to: 'occasions' })),
         ]
 
   const list = items.filter((i) => (i.title + ' ' + (i.kw || '')).toLowerCase().includes(ql))

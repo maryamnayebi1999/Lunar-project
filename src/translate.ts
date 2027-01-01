@@ -1,3 +1,5 @@
+import { apiUrl, shouldSkipRelativeApi } from './api.ts'
+
 export function hasPersianScript(text: string): boolean {
   return /[\u0600-\u06FF]/.test(text)
 }
@@ -138,15 +140,17 @@ export async function translateTextToEnglish(text: string): Promise<string> {
   if (clientCache.has(ck)) return clientCache.get(ck)!
 
   // 1. Try server AI translator (/api/translate) — best accuracy for authors, books, movies, anime, food
-  const srv = await fetchJsonSafe('/api/translate', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ texts: [q], to: 'en' }),
-  }, 6500)
-  if (Array.isArray(srv?.translations) && srv.translations[0] && String(srv.translations[0]).trim()) {
-    const out = String(srv.translations[0]).trim()
-    clientCache.set(ck, out)
-    return out
+  if (!shouldSkipRelativeApi()) {
+    const srv = await fetchJsonSafe(apiUrl('/api/translate'), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ texts: [q], to: 'en' }),
+    }, 6500)
+    if (Array.isArray(srv?.translations) && srv.translations[0] && String(srv.translations[0]).trim()) {
+      const out = String(srv.translations[0]).trim()
+      clientCache.set(ck, out)
+      return out
+    }
   }
 
   // 2. Try quick food/common dictionary if single/two words
@@ -204,20 +208,22 @@ export async function translateBatchToPersian(texts: string[]): Promise<string[]
   if (!pendingTexts.length) return out
 
   // 1. Server Gemini batch translation (fast & natural Persian)
-  const srv = await fetchJsonSafe('/api/translate', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ texts: pendingTexts, to: 'fa' }),
-  }, 9000)
-  if (Array.isArray(srv?.translations) && srv.translations.length === pendingTexts.length) {
-    pendingIdx.forEach((origI, j) => {
-      const tr = String(srv.translations[j] || '').trim()
-      if (tr) {
-        out[origI] = tr
-        clientCache.set(`fa:${texts[origI]}`, tr)
-      }
-    })
-    return out
+  if (!shouldSkipRelativeApi()) {
+    const srv = await fetchJsonSafe(apiUrl('/api/translate'), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ texts: pendingTexts, to: 'fa' }),
+    }, 9000)
+    if (Array.isArray(srv?.translations) && srv.translations.length === pendingTexts.length) {
+      pendingIdx.forEach((origI, j) => {
+        const tr = String(srv.translations[j] || '').trim()
+        if (tr) {
+          out[origI] = tr
+          clientCache.set(`fa:${texts[origI]}`, tr)
+        }
+      })
+      return out
+    }
   }
 
   // 2. Fallback: MyMemory for short items on static deployments (cap to first 6 to stay snappy)

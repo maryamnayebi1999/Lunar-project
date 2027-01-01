@@ -8,7 +8,18 @@ import {
   searchPersianWikipediaMovies,
 } from './persianMedia'
 import { isMostlyEnglish, quickDictTranslateFaToEn, translateBatchToPersian, translateTextToEnglish } from './translate'
+import { apiFetchJson } from './api'
 import { BEAUTY_ORIGIN_LABEL, isForbiddenBrand, searchBeautyCatalog, type BeautyOrigin } from './beautyCatalog'
+import {
+  BEAUTY_SOURCE_LABELS,
+  computeBeautySourceStats,
+  dedupeAndFilterBeautyItems,
+  matchMakeupProductType,
+  safeHttpsUrl,
+  type BeautySearchItem,
+  type BeautySearchSourceId,
+  type BeautySourceCitation,
+} from './beautySearchUtils'
 
 export type Res = {
   id: string
@@ -23,6 +34,23 @@ export type Res = {
   translator?: string
   hasPersian?: boolean
   src: string
+  skin?: string
+  howto?: string
+  origin?: BeautyOrigin | ''
+  url?: string
+  why?: string
+  sourceId?: Exclude<BeautySearchSourceId, 'all'>
+  aiPowered?: boolean
+}
+
+export type BeautySearchClientResult = {
+  items: Res[]
+  aiSummary?: string
+  sources: BeautySourceCitation[]
+  sourceStats: Record<string, number>
+  aiUsed: boolean
+  aiNote?: string
+  translatedQuery?: string
 }
 export type SourceMode = 'all' | 'fa' | 'global'
 export type Keys = { tmdb: string; gbooks: string }
@@ -527,100 +555,256 @@ export async function toData(url?: string, max = 480): Promise<string | undefine
   }
 }
 
-export async function searchBeauty(q: string, origin: 'all' | BeautyOrigin = 'all'): Promise<Res[]> {
-  const rawQ = q.trim()
-  const out: Res[] = []
-
-  // 1) Instant curated Iranian + popular international hits (works offline & in Persian!)
-  const localHits = searchBeautyCatalog(rawQ, origin, 14)
-  for (const c of localHits) {
-    out.push({
-      id: 'cat-' + c.id,
-      title: c.name,
-      sub: c.brand,
-      year: '',
-      desc: [c.actives, c.howto ? `مصرف: ${c.howto}` : ''].filter(Boolean).join(' · '),
-      genre: c.cat,
-      hasPersian: true,
-      src: `${BEAUTY_ORIGIN_LABEL[c.origin]} · بانک تخصصی`,
-    })
+function beautyItemToRes(it: BeautySearchItem, idx: number): Res {
+  return {
+    id: `bw-${it.sourceId}-${idx}-${(it.url || it.name).slice(-20)}`,
+    title: it.name,
+    sub: it.brand || '',
+    year: '',
+    cover: safeHttpsUrl(it.img),
+    desc: it.actives || '',
+    genre: it.cat || '',
+    skin: it.skin || '',
+    howto: it.howto || '',
+    origin: it.origin || '',
+    url: safeHttpsUrl(it.url),
+    why: it.why || '',
+    sourceId: it.sourceId,
+    aiPowered: Boolean(it.aiPowered),
+    hasPersian: hasPersian(`${it.name} ${it.actives} ${it.cat}`),
+    src: it.src || BEAUTY_SOURCE_LABELS[it.sourceId],
   }
+}
 
-  // 2) Try server-side merged search (catalog + translated Open Beauty Facts)
-  let serverOk = false
-  try {
-    const r = await fetch('/api/beauty/web', {
+export async function searchBeautyEnhanced(
+  q: string,
+  origin: 'all' | BeautyOrigin = 'all',
+  opts: { includeAi?: boolean; sourceFilter?: BeautySearchSourceId } = {}
+): Promise<BeautySearchClientResult> {
+  const rawQ = q.trim()
+  const sourceFilter: BeautySearchSourceId = opts.sourceFilter || 'all'
+  const includeAi = opts.includeAi === true
+
+  // 1) Try server-side multi-source + AI grounded search first
+  const srv = await apiFetchJson<{
+    items?: BeautySearchItem[]
+    aiSummary?: string
+    sources?: BeautySourceCitation[]
+    sourceStats?: Record<string, number>
+    aiUsed?: boolean
+    aiNote?: string
+    translatedQuery?: string
+  }>(
+    '/api/beauty/web',
+    {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ query: rawQ, origin }),
-    })
-    if (r.ok) {
-      const data = (await r.json()) as {
-        items?: Array<{
-          name: string
-          brand: string
-          cat: string
-          skin: string
-          actives: string
-          howto: string
-          img?: string
-          url?: string
-          origin?: 'iran' | 'intl'
-          src?: string
-        }>
-      }
-      serverOk = true
-      for (const p of data.items || []) {
-        if (!p.name || isForbiddenBrand(`${p.name} ${p.brand}`)) continue
-        out.push({
-          id: 'bw-' + (p.url || p.name).slice(-28),
-          title: p.name,
-          sub: p.brand || '',
-          year: '',
-          cover: https(p.img),
-          desc: [p.actives, p.howto ? `مصرف: ${p.howto}` : ''].filter(Boolean).join(' · '),
-          genre: p.cat || '',
-          hasPersian: hasPersian(p.name + p.actives),
-          src: p.src || (p.origin === 'iran' ? 'ایرانی' : 'Open Beauty Facts'),
-        })
-      }
-    }
-  } catch {}
+      body: JSON.stringify({ query: rawQ, origin, sourceFilter, includeAi }),
+    },
+    includeAi ? 35000 : 14000
+  )
 
-  // 3) Static/offline-capable direct fallback to Open Beauty Facts (for GitHub Pages builds without Express)
-  if (!serverOk && (origin !== 'iran' || localHits.length < 3)) {
-    try {
-      const searchTerms = hasPersian(rawQ)
-        ? (await translateTextToEnglish(rawQ).catch(() => '')) || quickDictTranslateFaToEn(rawQ) || rawQ
-        : rawQ
-      const j = await jget(
-        'https://world.openbeautyfacts.org/cgi/search.pl?search_simple=1&action=process&json=1&page_size=12&fields=code,product_name,brands,image_front_url,image_front_small_url,ingredients_text,categories&search_terms=' +
-          encodeURIComponent(searchTerms)
-      )
-      for (const p of j.products || []) {
-        if (!p.product_name || isForbiddenBrand(`${p.product_name} ${p.brands || ''}`)) continue
-        out.push({
-          id: 'b' + p.code,
-          title: String(p.product_name),
-          sub: String(p.brands || '').split(',')[0].trim(),
-          year: '',
-          cover: https(p.image_front_url || p.image_front_small_url),
-          desc: String(p.ingredients_text || '').slice(0, 220),
-          genre: String(p.categories || '').split(',')[0].trim(),
-          src: 'Open Beauty Facts',
-        })
-      }
-    } catch {}
+  if (srv.ok && srv.data && Array.isArray(srv.data.items)) {
+    const clean = dedupeAndFilterBeautyItems(srv.data.items, origin, sourceFilter, 28)
+    return {
+      items: clean.map(beautyItemToRes),
+      aiSummary: srv.data.aiSummary || '',
+      sources: Array.isArray(srv.data.sources) ? srv.data.sources.filter((s) => safeHttpsUrl(s.url)) : [],
+      sourceStats: srv.data.sourceStats || computeBeautySourceStats(clean),
+      aiUsed: Boolean(srv.data.aiUsed),
+      aiNote: srv.data.aiNote,
+      translatedQuery: srv.data.translatedQuery,
+    }
   }
 
-  // Dedupe & enforce brand exclusion
-  const seen = new Set<string>()
-  return out
-    .filter((r) => {
-      const key = `${r.title} ${r.sub}`.toLowerCase().replace(/\s+/g, ' ').trim()
-      if (!key || seen.has(key) || isForbiddenBrand(key)) return false
-      seen.add(key)
-      return true
-    })
-    .slice(0, 20)
+  // 2) Static / offline-capable direct multi-source browser fallback (GitHub Pages without Express)
+  const gathered: BeautySearchItem[] = []
+
+  // Source A: Local curated Iranian & international catalog
+  if (sourceFilter === 'all' || sourceFilter === 'catalog') {
+    for (const c of searchBeautyCatalog(rawQ, origin, rawQ ? 16 : 24)) {
+      gathered.push({
+        name: c.name,
+        brand: c.brand,
+        cat: c.cat,
+        skin: c.skin,
+        actives: c.actives,
+        howto: c.howto,
+        origin: c.origin,
+        src: `${BEAUTY_ORIGIN_LABEL[c.origin]} · ${BEAUTY_SOURCE_LABELS.catalog}`,
+        sourceId: 'catalog',
+      })
+    }
+  }
+
+  if (rawQ && sourceFilter !== 'catalog') {
+    const enTerms = hasPersian(rawQ)
+      ? (await translateTextToEnglish(rawQ).catch(() => '')) || quickDictTranslateFaToEn(rawQ) || rawQ
+      : rawQ
+
+    const tasks: Promise<void>[] = []
+
+    // Source B: Open Beauty Facts
+    if ((sourceFilter === 'all' || sourceFilter === 'obf') && (origin !== 'iran' || gathered.length < 4)) {
+      tasks.push(
+        (async () => {
+          try {
+            const j = await jget(
+              `https://world.openbeautyfacts.org/cgi/search.pl?search_simple=1&action=process&json=1&page_size=12&fields=code,product_name,brands,image_front_url,image_front_small_url,ingredients_text,categories&search_terms=${encodeURIComponent(enTerms)}`,
+              7500
+            )
+            for (const p of j.products || []) {
+              if (!p.product_name || isForbiddenBrand(`${p.product_name} ${p.brands || ''}`)) continue
+              gathered.push({
+                name: String(p.product_name).trim(),
+                brand: String(p.brands || '').split(',')[0].trim(),
+                cat: String(p.categories || '').split(',')[0].trim(),
+                skin: '',
+                actives: String(p.ingredients_text || '').replace(/\s+/g, ' ').trim().slice(0, 220),
+                howto: '',
+                img: safeHttpsUrl(p.image_front_url || p.image_front_small_url),
+                url: p.code ? `https://world.openbeautyfacts.org/product/${p.code}` : undefined,
+                origin: 'intl',
+                src: BEAUTY_SOURCE_LABELS.obf,
+                sourceId: 'obf',
+              })
+            }
+          } catch {}
+        })()
+      )
+    }
+
+    // Source C: Makeup API
+    const makeupType = matchMakeupProductType(rawQ) || matchMakeupProductType(enTerms)
+    if ((sourceFilter === 'all' || sourceFilter === 'makeup') && origin !== 'iran' && (makeupType || sourceFilter === 'makeup')) {
+      tasks.push(
+        (async () => {
+          try {
+            const url = makeupType
+              ? `https://makeup-api.herokuapp.com/api/v1/products.json?product_type=${encodeURIComponent(makeupType)}`
+              : `https://makeup-api.herokuapp.com/api/v1/products.json?brand=${encodeURIComponent(enTerms.split(/\s+/)[0].toLowerCase())}`
+            const data = await jget(url, 7000)
+            if (Array.isArray(data)) {
+              for (const p of data.slice(0, 6)) {
+                if (!p?.name || isForbiddenBrand(`${p.name} ${p.brand || ''}`)) continue
+                const rawImg = p.api_featured_image
+                  ? p.api_featured_image.startsWith('//')
+                    ? `https:${p.api_featured_image}`
+                    : p.api_featured_image
+                  : p.image_link
+                gathered.push({
+                  name: String(p.name).trim(),
+                  brand: String(p.brand || '').trim(),
+                  cat: String(p.product_type || 'آرایشی').replace(/_/g, ' '),
+                  skin: '',
+                  actives: strip(p.description).slice(0, 200),
+                  howto: '',
+                  img: safeHttpsUrl(rawImg),
+                  url: safeHttpsUrl(p.product_link),
+                  origin: 'intl',
+                  src: BEAUTY_SOURCE_LABELS.makeup,
+                  sourceId: 'makeup',
+                })
+              }
+            }
+          } catch {}
+        })()
+      )
+    }
+
+    // Source D: Persian Wikipedia
+    if (sourceFilter === 'all' || sourceFilter === 'wiki_fa') {
+      tasks.push(
+        (async () => {
+          try {
+            const j = await jget(
+              `https://fa.wikipedia.org/w/api.php?action=query&format=json&origin=*&generator=search&gsrlimit=4&prop=pageimages|extracts|info&inprop=url&exintro=1&explaintext=1&exchars=200&piprop=thumbnail&pithumbsize=320&gsrsearch=${encodeURIComponent(
+                `${rawQ} پوست OR آرایشی OR بهداشتی`
+              )}`,
+              6000
+            )
+            for (const p of Object.values(j?.query?.pages || {}) as Array<{
+              title?: string
+              extract?: string
+              fullurl?: string
+              thumbnail?: { source?: string }
+            }>) {
+              if (!p.title || isForbiddenBrand(p.title)) continue
+              gathered.push({
+                name: String(p.title).trim(),
+                brand: 'مرجع علمی فارسی',
+                cat: 'اطلاعات پوستی',
+                skin: '',
+                actives: String(p.extract || '').replace(/\s+/g, ' ').trim().slice(0, 200),
+                howto: '',
+                img: safeHttpsUrl(p.thumbnail?.source),
+                url: safeHttpsUrl(p.fullurl),
+                origin: '',
+                src: BEAUTY_SOURCE_LABELS.wiki_fa,
+                sourceId: 'wiki_fa',
+              })
+            }
+          } catch {}
+        })()
+      )
+    }
+
+    // Source E: English Wikipedia
+    if ((sourceFilter === 'all' || sourceFilter === 'wiki_en') && origin !== 'iran') {
+      tasks.push(
+        (async () => {
+          try {
+            const j = await jget(
+              `https://en.wikipedia.org/w/api.php?action=query&format=json&origin=*&generator=search&gsrlimit=4&prop=pageimages|extracts|info&inprop=url&exintro=1&explaintext=1&exchars=200&piprop=thumbnail&pithumbsize=320&gsrsearch=${encodeURIComponent(
+                `${enTerms} skincare OR cosmetic`
+              )}`,
+              6000
+            )
+            for (const p of Object.values(j?.query?.pages || {}) as Array<{
+              title?: string
+              extract?: string
+              fullurl?: string
+              thumbnail?: { source?: string }
+            }>) {
+              if (!p.title || isForbiddenBrand(p.title)) continue
+              gathered.push({
+                name: String(p.title).trim(),
+                brand: 'مرجع علمی انگلیسی',
+                cat: 'اطلاعات پوستی / برند',
+                skin: '',
+                actives: String(p.extract || '').replace(/\s+/g, ' ').trim().slice(0, 200),
+                howto: '',
+                img: safeHttpsUrl(p.thumbnail?.source),
+                url: safeHttpsUrl(p.fullurl),
+                origin: 'intl',
+                src: BEAUTY_SOURCE_LABELS.wiki_en,
+                sourceId: 'wiki_en',
+              })
+            }
+          } catch {}
+        })()
+      )
+    }
+
+    await Promise.allSettled(tasks)
+  }
+
+  const allDeduped = dedupeAndFilterBeautyItems(gathered, origin, 'all', 36)
+  const filtered = dedupeAndFilterBeautyItems(gathered, origin, sourceFilter, 28)
+
+  return {
+    items: filtered.map(beautyItemToRes),
+    aiSummary: '',
+    sources: [],
+    sourceStats: computeBeautySourceStats(allDeduped),
+    aiUsed: false,
+    aiNote: includeAi
+      ? 'در این حالت (بدون سرور فعال) جست‌وجوی مستقیم در بانک تخصصی، Open Beauty Facts، ویکی‌پدیا و Makeup API انجام شد.'
+      : undefined,
+  }
+}
+
+export async function searchBeauty(q: string, origin: 'all' | BeautyOrigin = 'all'): Promise<Res[]> {
+  const res = await searchBeautyEnhanced(q, origin, { includeAi: false })
+  return res.items.slice(0, 20)
 }

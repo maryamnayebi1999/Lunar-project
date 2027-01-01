@@ -5,10 +5,30 @@ import { useS, uid, Product, Tabs } from '../store'
 import { todayIso, faDate, fa, dnOfIso } from '../jalali'
 import { Ring, Stat, Stats, Empty, QuickChips, confetti } from '../ui'
 import { blip } from '../sound'
-import ProductArt from '../ProductArt'
+import BeautyVanity3D from '../beauty3d/BeautyVanity3D'
+import Product3DThumb from '../beauty3d/Product3DThumb'
 import ProductFx, { kindOf } from './ProductFx'
 import { SkinDiary, FavTab, Inspo, Wish, Expiry, MaskTimer, Reorder, rbOf } from './BeautyExtra'
 import { ROYA_PROFILE, AESTHETIC_LIBRARY } from '../profile'
+import { apiFetchJson } from '../api'
+import { searchBeauty } from '../online'
+import {
+  AESTHETIC_CATEGORIES,
+  buildLocalAiLesson,
+  normalizeAcademyLesson,
+  type AestheticLesson,
+} from '../academyUtils'
+import {
+  getProxyImageUrl,
+  searchProductImagesOnline,
+  type OnlineBeautyImageCandidate,
+} from '../beautyImageSearch'
+import {
+  buildLocalBeautyRoutine,
+  checkLocalRoutineInteractions,
+  recommendLocalBeautyProducts,
+  searchBeautyCatalog,
+} from '../beautyCatalog'
 
 type AiSource = { url: string; title: string }
 type AiProduct = {
@@ -58,6 +78,21 @@ const ROUTINE_CHIPS = [
   'روتین شب با رتینول / آداپالن بدون آسیب به سد پوستی',
 ]
 
+const AES_AI_CHIPS = [
+  'تزریق ایمن فیلر لب و شریان لبیال',
+  'مقایسه رئولوژی فیلرها (G-prime و Cohesivity)',
+  'پروتکل مزوژل و PRP برای پوست و ریزش مو',
+  'مدیریت انسداد عروقی و پروتکل هیالورونیداز',
+]
+const BUILTIN_CATEGORY_MAP: Record<string, string> = {
+  anatomy: 'آناتومی و ایمنی',
+  mdcodes: 'فیلر و MD Codes',
+  toxins: 'نوروتوکسین و بوتاکس',
+  biostim: 'مزوتراپی، مزوژل و PRP',
+  complications: 'آناتومی و ایمنی',
+  consult: 'مدیریت کلینیک',
+}
+
 export default function Beauty({ sub }: { sub: string }) {
   const { s, set } = useS()
   const [tab, setTab] = useState(sub)
@@ -85,6 +120,29 @@ export default function Beauty({ sub }: { sub: string }) {
   const [aiRecs, setAiRecs] = useState<AiProduct[]>([])
   const [aiSources, setAiSources] = useState<AiSource[]>([])
   const [aiAddedKeys, setAiAddedKeys] = useState<Record<string, boolean>>({})
+
+  // Beauty Academy Manual & AI Lesson Composer state
+  const [aesComposer, setAesComposer] = useState<'none' | 'manual' | 'ai'>('none')
+  const [aesCatFilter, setAesCatFilter] = useState<string>('همه')
+  const [editingAesId, setEditingAesId] = useState<string | null>(null)
+  const [aesTitle, setAesTitle] = useState('')
+  const [aesEn, setAesEn] = useState('')
+  const [aesCat, setAesCat] = useState<string>(AESTHETIC_CATEGORIES[0])
+  const [aesFocus, setAesFocus] = useState('')
+  const [aesPearls, setAesPearls] = useState('')
+  const [aesDangers, setAesDangers] = useState('')
+  const [aesAiTopic, setAesAiTopic] = useState('')
+  const [aesAiCat, setAesAiCat] = useState<string>('')
+  const [aesAiBusy, setAesAiBusy] = useState(false)
+  const [aesErr, setAesErr] = useState('')
+
+  // Online product photo finder state
+  const [photoCands, setPhotoCands] = useState<Record<string, OnlineBeautyImageCandidate[]>>({})
+  const [photoBusyId, setPhotoBusyId] = useState<string | null>(null)
+  const [bulkPhotoBusy, setBulkPhotoBusy] = useState(false)
+  const [photoMsg, setPhotoMsg] = useState('')
+  const [addPhotoCands, setAddPhotoCands] = useState<OnlineBeautyImageCandidate[]>([])
+  const [addPhotoBusy, setAddPhotoBusy] = useState(false)
 
   // Inline lookup for edit/add
   const [fillBusy, setFillBusy] = useState(false)
@@ -125,6 +183,160 @@ export default function Beauty({ sub }: { sub: string }) {
     set((x) => ({ ...x, products: x.products.map((k) => (k.id === id ? { ...k, ...p } : k)) }))
 
   const [fx, setFx] = useState<Product | null>(null)
+
+  const findOnlinePhotoForProduct = async (target: Product, selectCard = true) => {
+    setPhotoBusyId(target.id)
+    setPhotoMsg('')
+    try {
+      const { candidates } = await searchProductImagesOnline(target.name, target.brand, target.cat)
+      if (!candidates.length) {
+        setPhotoMsg(`عکسی آنلاین برای «${target.name}» پیدا نشد؛ می‌توانی نام یا برند انگلیسی محصول را دقیق‌تر بنویسی.`)
+        return
+      }
+      setPhotoCands((prev) => ({ ...prev, [target.id]: candidates }))
+      up(target.id, { img: candidates[0].url })
+      if (selectCard) setSel(target.id)
+      blip(740)
+    } catch {
+      setPhotoMsg('ارتباط با سرویس جست‌وجوی تصویر برقرار نشد.')
+    } finally {
+      setPhotoBusyId(null)
+    }
+  }
+
+  const findOnlinePhotosForAll = async () => {
+    if (bulkPhotoBusy || !s.products.length) return
+    setBulkPhotoBusy(true)
+    setPhotoMsg('')
+    const missing = s.products.filter((p) => !p.img)
+    const targets = missing.length > 0 ? missing : s.products
+    let found = 0
+    try {
+      for (const p of targets) {
+        setPhotoBusyId(p.id)
+        const { candidates } = await searchProductImagesOnline(p.name, p.brand, p.cat)
+        if (candidates.length > 0) {
+          found += 1
+          setPhotoCands((prev) => ({ ...prev, [p.id]: candidates }))
+          up(p.id, { img: candidates[0].url })
+        }
+        await new Promise((r) => setTimeout(r, 120))
+      }
+      if (found > 0) {
+        setPhotoMsg(`✓ عکس آنلاین برای ${fa(found)} محصول پیدا و روی مدل‌های سه‌بعدی قرار گرفت.`)
+        blip(820)
+        confetti()
+      } else {
+        setPhotoMsg('عکسی از اینترنت برای این فهرست دریافت نشد.')
+      }
+    } finally {
+      setPhotoBusyId(null)
+      setBulkPhotoBusy(false)
+    }
+  }
+
+  const resetAesForm = () => {
+    setEditingAesId(null)
+    setAesTitle('')
+    setAesEn('')
+    setAesCat(AESTHETIC_CATEGORIES[0])
+    setAesFocus('')
+    setAesPearls('')
+    setAesDangers('')
+    setAesErr('')
+  }
+
+  const saveManualAcademyLesson = () => {
+    if (!aesTitle.trim()) {
+      setAesErr('لطفاً عنوان درس را بنویسید.')
+      return
+    }
+    const splitLines = (txt: string) =>
+      txt
+        .split(/\n+/)
+        .map((line) => line.replace(/^[-•*\d.\s]+/, '').trim())
+        .filter(Boolean)
+    const pearlsList = splitLines(aesPearls)
+    const dangerList = splitLines(aesDangers)
+    const id = editingAesId || uid()
+    const normalized = normalizeAcademyLesson({
+      id,
+      title: aesTitle.trim(),
+      en: aesEn.trim(),
+      category: aesCat,
+      focus: aesFocus.trim() || `مطالعه و مرور بالینی در مورد «${aesTitle.trim()}»`,
+      pearls: pearlsList.length ? pearlsList : ['ثبت نکات بالینی و پروتکل اجرایی'],
+      dangerZones: dangerList.length ? dangerList : undefined,
+      source: 'user',
+      createdAt: todayIso(),
+    })
+    if (!normalized) return
+    set((x) => {
+      const exists = x.academyLessons.some((l) => l.id === id)
+      return {
+        ...x,
+        academyLessons: exists
+          ? x.academyLessons.map((l) => (l.id === id ? normalized : l))
+          : [normalized, ...x.academyLessons],
+      }
+    })
+    setOpenAes(normalized.id)
+    setAesCatFilter('همه')
+    setAesComposer('none')
+    resetAesForm()
+    blip(780)
+    confetti()
+  }
+
+  const generateAcademyLessonWithAi = async (topicOverride?: string) => {
+    const topic = (topicOverride !== undefined ? topicOverride : aesAiTopic).trim()
+    if (!topic) {
+      setAesErr('لطفاً موضوع یا پرسش درس زیبایی را بنویسید.')
+      return
+    }
+    setAesAiBusy(true)
+    setAesErr('')
+    try {
+      const res = await apiFetchJson<{ lesson?: Partial<AestheticLesson>; error?: string }>(
+        '/api/beauty/academy-lesson',
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ topic, category: aesAiCat || undefined }),
+        },
+        32000
+      )
+      let draft: Partial<AestheticLesson> | null = null
+      if (res.ok && res.data?.lesson) {
+        draft = res.data.lesson
+      } else if (res.unavailable) {
+        draft = buildLocalAiLesson(topic, aesAiCat)
+      } else {
+        setAesErr(res.error || 'تولید درس با هوش مصنوعی انجام نشد.')
+        return
+      }
+      const id = uid()
+      const normalized = normalizeAcademyLesson({
+        ...draft,
+        id,
+        source: 'ai',
+        createdAt: todayIso(),
+      })
+      if (!normalized) {
+        setAesErr('ساختار درس دریافتی معتبر نبود.')
+        return
+      }
+      set((x) => ({ ...x, academyLessons: [normalized, ...x.academyLessons] }))
+      setOpenAes(normalized.id)
+      setAesCatFilter('همه')
+      setAesAiTopic('')
+      setAesComposer('none')
+      blip(820)
+      confetti()
+    } finally {
+      setAesAiBusy(false)
+    }
+  }
 
   const applyUse = (p: Product) => {
     const d0 = todayIso()
@@ -167,38 +379,97 @@ export default function Beauty({ sub }: { sub: string }) {
     setAiRecs([])
     setAiSources([])
     setAiAddedKeys({})
+    const currentList = s.products.map((p) => (p.brand ? `${p.brand} ${p.name}` : p.name)).slice(0, 20)
+    const applyLocalBeautyFallback = () => {
+      const note = ' (نسخهٔ استاتیک GitHub Pages سرور AI متصل ندارد؛ از بانک تخصصی محصولات ایرانی و خارجی LUNAR ساخته شد.)'
+      if (mode === 'routine_build') {
+        const built = buildLocalBeautyRoutine(aiSkin, origin, currentList)
+        setAiAns(built.answer + note)
+        setAiRoutine({
+          am: built.am,
+          pm: built.pm,
+          weeklyTips: built.weeklyTips,
+          hairTips: built.hairTips,
+        })
+        blip(660)
+        return
+      }
+      if (mode === 'recommend') {
+        const rec = recommendLocalBeautyProducts(qVal, aiSkin, origin, currentList, 6)
+        setAiAns(rec.answer + note)
+        setAiRecs(rec.recommendations)
+        blip(660)
+        return
+      }
+      if (mode === 'routine_check') {
+        const listToCheck = currentList.length ? currentList : qVal.split(/[،,\n]+/).map((x) => x.trim()).filter(Boolean)
+        setAiAns(checkLocalRoutineInteractions(listToCheck, aiSkin) + '\n\n' + note.trim())
+        blip(660)
+        return
+      }
+      if (mode === 'product') {
+        const hits = searchBeautyCatalog(qVal, origin, 6)
+        if (hits.length) {
+          const first = hits[0]
+          setAiProd({
+            name: first.name,
+            brand: first.brand,
+            cat: first.cat,
+            skin: first.skin,
+            actives: first.actives,
+            howto: first.howto,
+            origin: first.origin,
+          })
+          setAiRecs(hits.slice(1).map((h) => ({ ...h, why: `مناسب برای ${h.skin}` })))
+          setAiAns(`نتیجهٔ بانک تخصصی برای «${qVal}» آماده است.` + note)
+          blip(660)
+        } else {
+          setAiErr('این محصول در بانک محلی پیدا نشد؛ دکمهٔ جست‌وجوی اینترنتی زیر را بزن تا در Open Beauty Facts هم بررسی شود.')
+        }
+        return
+      }
+      setAiErr('پاسخ تشریحی پزشکی با هوش مصنوعی فقط در محیط AI Studio فعال است؛ اینجا می‌توانی از ساخت روتین، پیشنهاد محصول و بررسی روتین محلی استفاده کنی.')
+      return
+    }
+
     try {
-      const r = await fetch('/api/beauty/search', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          mode,
-          origin,
-          query: qVal,
-          skinType: aiSkin,
-          currentProducts: s.products.map((p) => (p.brand ? `${p.brand} ${p.name}` : p.name)).slice(0, 20),
-        }),
-      })
-      const data = (await r.json().catch(() => ({}))) as {
+      const res = await apiFetchJson<{
         answer?: string
         product?: AiProduct | null
         routine?: AiRoutine | null
         recommendations?: AiProduct[]
         sources?: AiSource[]
         error?: string
-      }
-      if (!r.ok) {
-        setAiErr(data.error || 'ارتباط با دستیار پوست و زیبایی برقرار نشد.')
+      }>(
+        '/api/beauty/search',
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            mode,
+            origin,
+            query: qVal,
+            skinType: aiSkin,
+            currentProducts: currentList,
+          }),
+        },
+        32000
+      )
+      if (!res.ok) {
+        if (res.unavailable) {
+          applyLocalBeautyFallback()
+          return
+        }
+        setAiErr(res.error || 'ارتباط با دستیار پوست و زیبایی برقرار نشد.')
         return
       }
+      const data = res.data || {}
       setAiAns(data.answer || '')
       setAiProd(data.product || null)
       setAiRoutine(data.routine || null)
       setAiRecs(Array.isArray(data.recommendations) ? data.recommendations : [])
       setAiSources(Array.isArray(data.sources) ? data.sources : [])
       blip(660)
-    } catch {
-      setAiErr('اتصال به سرور برقرار نشد. اینترنت را بررسی کن.')
     } finally {
       setAiBusy(false)
     }
@@ -208,24 +479,44 @@ export default function Beauty({ sub }: { sub: string }) {
     setFillBusy(true)
     setAiErr('')
     try {
-      const r = await fetch('/api/beauty/search', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          mode: 'product',
-          query: target.brand ? `${target.brand} ${target.name}` : target.name,
-          skinType: target.skin || aiSkin,
-        }),
-      })
-      const data = (await r.json().catch(() => ({}))) as {
+      const qText = target.brand ? `${target.brand} ${target.name}` : target.name
+      const res = await apiFetchJson<{
         answer?: string
         product?: AiProduct | null
         error?: string
-      }
-      if (!r.ok) {
-        setAiErr(data.error || 'تکمیل خودکار با AI انجام نشد.')
+      }>(
+        '/api/beauty/search',
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            mode: 'product',
+            query: qText,
+            skinType: target.skin || aiSkin,
+          }),
+        },
+        28000
+      )
+      if (!res.ok) {
+        if (res.unavailable) {
+          const hit = searchBeautyCatalog(qText, 'all', 1)[0]
+          if (hit) {
+            up(target.id, {
+              brand: hit.brand || target.brand,
+              cat: hit.cat || target.cat,
+              skin: hit.skin || target.skin,
+              actives: hit.actives || target.actives,
+              howto: hit.howto || target.howto,
+            })
+            blip(740)
+            confetti()
+            return
+          }
+        }
+        setAiErr(res.error || 'تکمیل خودکار با AI انجام نشد.')
         return
       }
+      const data = res.data || {}
       if (data.product) {
         up(target.id, {
           brand: data.product.brand || target.brand,
@@ -238,8 +529,6 @@ export default function Beauty({ sub }: { sub: string }) {
         blip(740)
         confetti()
       }
-    } catch {
-      setAiErr('اتصال به سرور برقرار نشد.')
     } finally {
       setFillBusy(false)
     }
@@ -664,21 +953,22 @@ export default function Beauty({ sub }: { sub: string }) {
                     setAiBusy(true)
                     setAiErr('')
                     try {
-                      const r = await fetch('/api/beauty/web', {
-                        method: 'POST',
-                        headers: { 'Content-Type': 'application/json' },
-                        body: JSON.stringify({ query: aiQuery.trim(), origin: aiOrigin }),
-                      })
-                      const d = (await r.json().catch(() => ({}))) as {
-                        items?: Array<{ name: string; brand: string; cat: string; skin: string; actives: string; howto: string; url?: string; origin?: string }>
-                        error?: string
-                      }
-                      if (!r.ok || !d.items?.length) {
-                        setAiErr(d.error || 'محصولی در پایگاه داده پیدا نشد.')
+                      const rows = await searchBeauty(aiQuery.trim(), aiOrigin)
+                      if (!rows.length) {
+                        setAiErr('محصولی در پایگاه داده پیدا نشد.')
                       } else {
-                        setAiRecs(d.items.slice(0, 6))
-                        setAiAns('این محصولات از بانک تخصصی برندهای ایرانی و بین‌المللی دریافت شده‌اند.')
-                        setAiSources(d.items.filter((x) => x.url).map((x) => ({ url: x.url!, title: x.name })))
+                        setAiRecs(
+                          rows.slice(0, 8).map((x) => ({
+                            name: x.title,
+                            brand: x.sub || '',
+                            cat: x.genre || '',
+                            skin: aiSkin,
+                            actives: x.desc || '',
+                            howto: '',
+                            origin: x.src?.includes('ایرانی') ? 'iran' : 'intl',
+                          }))
+                        )
+                        setAiAns('این محصولات از بانک تخصصی، ویکی‌پدیا و منابع عمومی Open Beauty Facts و Makeup API دریافت شده‌اند.')
                         blip(680)
                       }
                     } catch {
@@ -920,70 +1210,303 @@ export default function Beauty({ sub }: { sub: string }) {
         </div>
       )}
 
-      {tab === 'academy' && (
-        <div className="b-aes">
-          <div className="card b-aes-hero">
-            <small className="art-hero-eyebrow">✦ DARK ACADEMIA MEDICAL LIBRARY</small>
-            <h3>💉 {ROYA_PROFILE.aestheticProjectTitle}</h3>
-            <p className="muted">
-              مرجع بالینی، پروتکل‌های آناتومیک، مدیریت عوارض، مشاوره و اقتصاد کلینیک بر پایهٔ آموزش‌های بوتاکس، فیلر، مزوتراپی، مزوژل و PRP.
-            </p>
-            <small className="muted">
-              پیشرفت مطالعه‌شده: {fa(AESTHETIC_LIBRARY.filter((m) => s.dayNotes['aesdone:' + m.id] === '1').length)} / {fa(AESTHETIC_LIBRARY.length)} مبحث
-            </small>
-          </div>
-          <div className="b-aes-grid">
-            {AESTHETIC_LIBRARY.map((m) => {
-              const done = s.dayNotes['aesdone:' + m.id] === '1'
-              const expanded = openAes === m.id
-              return (
-                <div className={'card b-aes-card' + (done ? ' ok' : '')} key={m.id}>
-                  <div className="row" style={{ justifyContent: 'space-between', alignItems: 'flex-start' }}>
-                    <button
-                      type="button"
-                      className="b-aes-head"
-                      onClick={() => setOpenAes(expanded ? '' : m.id)}
-                    >
-                      <b>{m.title}</b>
-                      <small className="muted">{m.en}</small>
-                    </button>
-                    <button
-                      type="button"
-                      className={'mini' + (done ? ' on' : '')}
-                      onClick={() =>
-                        set((x) => ({
-                          ...x,
-                          dayNotes: { ...x.dayNotes, ['aesdone:' + m.id]: done ? '0' : '1' },
-                        }))
+      {tab === 'academy' && (() => {
+        const allLessons: AestheticLesson[] = [
+          ...s.academyLessons,
+          ...AESTHETIC_LIBRARY.map((m) => ({
+            ...m,
+            category: BUILTIN_CATEGORY_MAP[m.id] || 'آناتومی و ایمنی',
+            source: 'builtin' as const,
+          })),
+        ]
+        const shownLessons =
+          aesCatFilter === 'همه'
+            ? allLessons
+            : allLessons.filter((m) => (m.category || 'آناتومی و ایمنی') === aesCatFilter)
+        const doneCount = allLessons.filter((m) => s.dayNotes['aesdone:' + m.id] === '1').length
+
+        return (
+          <div className="b-aes">
+            <div className="card b-aes-hero">
+              <small className="art-hero-eyebrow">✦ DARK ACADEMIA MEDICAL LIBRARY</small>
+              <h3>💉 {ROYA_PROFILE.aestheticProjectTitle}</h3>
+              <p className="muted">
+                مرجع بالینی، پروتکل‌های آناتومیک، مدیریت عوارض، مشاوره و اقتصاد کلینیک بر پایهٔ آموزش‌های بوتاکس، فیلر، مزوتراپی، مزوژل و PRP — با امکان افزودن درس دستی یا تولید درس جدید با هوش مصنوعی.
+              </p>
+              <div className="row" style={{ justifyContent: 'space-between', flexWrap: 'wrap', gap: 8, marginTop: 6 }}>
+                <small className="muted">
+                  پیشرفت مطالعه‌شده: {fa(doneCount)} / {fa(allLessons.length)} مبحث
+                </small>
+                <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
+                  <button
+                    type="button"
+                    className={'mini' + (aesComposer === 'ai' ? ' on' : '')}
+                    onClick={() => {
+                      setAesErr('')
+                      setAesComposer(aesComposer === 'ai' ? 'none' : 'ai')
+                    }}
+                  >
+                    ✨ ساخت درس با هوش مصنوعی
+                  </button>
+                  <button
+                    type="button"
+                    className={'mini' + (aesComposer === 'manual' ? ' on' : '')}
+                    onClick={() => {
+                      if (aesComposer === 'manual') {
+                        setAesComposer('none')
+                        resetAesForm()
+                      } else {
+                        resetAesForm()
+                        setAesComposer('manual')
                       }
-                    >
-                      {done ? '✅ مرور شد' : '📖 علامت مرور'}
-                    </button>
-                  </div>
-                  <p style={{ margin: '6px 0' }}>{m.focus}</p>
-                  {expanded && (
-                    <div className="b-aes-body">
-                      <ul>
-                        {m.pearls.map((pr) => (
-                          <li key={pr}>{pr}</li>
-                        ))}
-                      </ul>
-                      <textarea
-                        rows={3}
-                        placeholder="نکات بالینی، رئولوژی برندها، دوز/پروتکل شخصی یا رفرنس‌های این مبحث…"
-                        value={s.dayNotes['aes:' + m.id] || ''}
-                        onChange={(e) =>
-                          set((x) => ({ ...x, dayNotes: { ...x.dayNotes, ['aes:' + m.id]: e.target.value } }))
-                        }
-                      />
-                    </div>
-                  )}
+                    }}
+                  >
+                    ➕ افزودن درس دستی
+                  </button>
                 </div>
-              )
-            })}
+              </div>
+            </div>
+
+            {aesComposer === 'ai' && (
+              <div className="card b-aes-composer" data-testid="academy-ai-composer">
+                <div className="row" style={{ justifyContent: 'space-between', alignItems: 'center' }}>
+                  <h4 style={{ margin: 0 }}>✨ تولید درس تخصصی جدید با هوش مصنوعی</h4>
+                  <button type="button" className="mini" onClick={() => setAesComposer('none')}>
+                    ✕ بستن
+                  </button>
+                </div>
+                <input
+                  value={aesAiTopic}
+                  onChange={(e) => setAesAiTopic(e.target.value)}
+                  placeholder="موضوع درس بالینی یا زیبایی (مثلاً تزریق ایمن فیلر لب، تفاوت رئولوژی فیلرها، اسکین‌بوستر…)…"
+                />
+                <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
+                  <select
+                    value={aesAiCat}
+                    onChange={(e) => setAesAiCat(e.target.value)}
+                    aria-label="دسته‌بندی درس هوش مصنوعی"
+                  >
+                    <option value="">تشخیص خودکار دسته‌بندی</option>
+                    {AESTHETIC_CATEGORIES.map((c) => (
+                      <option key={c} value={c}>
+                        {c}
+                      </option>
+                    ))}
+                  </select>
+                  <button
+                    type="button"
+                    className="pbig"
+                    disabled={aesAiBusy}
+                    onClick={() => void generateAcademyLessonWithAi()}
+                  >
+                    {aesAiBusy ? '⏳ در حال تدوین درس بالینی…' : '✨ بساز و به آکادمی اضافه کن'}
+                  </button>
+                </div>
+                <div className="qchips">
+                  {AES_AI_CHIPS.map((ch) => (
+                    <button
+                      key={ch}
+                      type="button"
+                      onClick={() => {
+                        setAesAiTopic(ch)
+                        void generateAcademyLessonWithAi(ch)
+                      }}
+                    >
+                      {ch}
+                    </button>
+                  ))}
+                </div>
+                {aesErr && <div className="aid-err">⚠️ {aesErr}</div>}
+              </div>
+            )}
+
+            {aesComposer === 'manual' && (
+              <div className="card b-aes-composer" data-testid="academy-manual-composer">
+                <div className="row" style={{ justifyContent: 'space-between', alignItems: 'center' }}>
+                  <h4 style={{ margin: 0 }}>{editingAesId ? '✏️ ویرایش درس آکادمی' : '📝 افزودن درس دستی به آکادمی'}</h4>
+                  <button
+                    type="button"
+                    className="mini"
+                    onClick={() => {
+                      setAesComposer('none')
+                      resetAesForm()
+                    }}
+                  >
+                    ✕ بستن
+                  </button>
+                </div>
+                <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
+                  <input
+                    value={aesTitle}
+                    onChange={(e) => setAesTitle(e.target.value)}
+                    placeholder="عنوان درس (مثلاً آناتومی شریان لبیال و تکنیک ایمن لب)"
+                  />
+                  <input
+                    value={aesEn}
+                    onChange={(e) => setAesEn(e.target.value)}
+                    placeholder="عنوان انگلیسی (اختیاری)"
+                  />
+                </div>
+                <select
+                  value={aesCat}
+                  onChange={(e) => setAesCat(e.target.value)}
+                  aria-label="دسته درس دستی"
+                >
+                  {AESTHETIC_CATEGORIES.map((c) => (
+                    <option key={c} value={c}>
+                      {c}
+                    </option>
+                  ))}
+                </select>
+                <textarea
+                  rows={2}
+                  value={aesFocus}
+                  onChange={(e) => setAesFocus(e.target.value)}
+                  placeholder="خلاصه و تمرکز بالینی این درس…"
+                />
+                <textarea
+                  rows={3}
+                  value={aesPearls}
+                  onChange={(e) => setAesPearls(e.target.value)}
+                  placeholder="نکات کلیدی بالینی (هر خط یک نکته)…"
+                />
+                <textarea
+                  rows={2}
+                  value={aesDangers}
+                  onChange={(e) => setAesDangers(e.target.value)}
+                  placeholder="نواحی پرخطر و هشدارهای ایمنی (اختیاری — هر خط یک مورد)…"
+                />
+                {aesErr && <div className="aid-err">⚠️ {aesErr}</div>}
+                <button type="button" className="pbig" onClick={saveManualAcademyLesson}>
+                  {editingAesId ? '✓ ذخیره تغییرات درس' : '＋ ثبت درس در آکادمی زیبایی'}
+                </button>
+              </div>
+            )}
+
+            <div className="b-ai-skin" style={{ marginBottom: 4 }}>
+              <small className="muted">دسته:</small>
+              {(['همه', ...AESTHETIC_CATEGORIES] as const).map((c) => (
+                <button
+                  key={c}
+                  type="button"
+                  className={aesCatFilter === c ? 'on' : ''}
+                  onClick={() => setAesCatFilter(c)}
+                >
+                  {c}
+                </button>
+              ))}
+            </div>
+
+            <div className="b-aes-grid" data-testid="academy-grid">
+              {shownLessons.map((m) => {
+                const done = s.dayNotes['aesdone:' + m.id] === '1'
+                const expanded = openAes === m.id
+                const isCustom = m.source && m.source !== 'builtin'
+                return (
+                  <div className={'card b-aes-card' + (done ? ' ok' : '')} key={m.id}>
+                    <div className="row" style={{ justifyContent: 'space-between', alignItems: 'flex-start', gap: 6 }}>
+                      <button
+                        type="button"
+                        className="b-aes-head"
+                        onClick={() => setOpenAes(expanded ? '' : m.id)}
+                      >
+                        <div className="b-aes-badges">
+                          {m.category && <span className="b-aes-tag">{m.category}</span>}
+                          {m.source === 'ai' && <span className="b-aes-tag ai">✨ هوش مصنوعی</span>}
+                          {m.source === 'user' && <span className="b-aes-tag usr">📝 درس من</span>}
+                        </div>
+                        <b>{m.title}</b>
+                        {m.en && <small className="muted">{m.en}</small>}
+                      </button>
+                      <button
+                        type="button"
+                        className={'mini' + (done ? ' on' : '')}
+                        onClick={() =>
+                          set((x) => ({
+                            ...x,
+                            dayNotes: { ...x.dayNotes, ['aesdone:' + m.id]: done ? '0' : '1' },
+                          }))
+                        }
+                      >
+                        {done ? '✅ مرور شد' : '📖 علامت مرور'}
+                      </button>
+                    </div>
+                    <p style={{ margin: '6px 0' }}>{m.focus}</p>
+                    {expanded && (
+                      <div className="b-aes-body">
+                        {m.pearls.length > 0 && (
+                          <ul>
+                            {m.pearls.map((pr, idx) => (
+                              <li key={`${m.id}-p-${idx}`}>{pr}</li>
+                            ))}
+                          </ul>
+                        )}
+                        {m.dangerZones && m.dangerZones.length > 0 && (
+                          <div className="b-aes-danger">
+                            <b>⚠️ نواحی پرخطر و هشدارهای ایمنی:</b>
+                            <ul>
+                              {m.dangerZones.map((dz, idx) => (
+                                <li key={`${m.id}-d-${idx}`}>{dz}</li>
+                              ))}
+                            </ul>
+                          </div>
+                        )}
+                        {m.references && m.references.length > 0 && (
+                          <small className="muted" style={{ display: 'block', marginBottom: 6 }}>
+                            📚 منابع: {m.references.join(' · ')}
+                          </small>
+                        )}
+                        <textarea
+                          rows={3}
+                          placeholder="نکات بالینی، رئولوژی برندها، دوز/پروتکل شخصی یا رفرنس‌های این مبحث…"
+                          value={s.dayNotes['aes:' + m.id] || ''}
+                          onChange={(e) =>
+                            set((x) => ({ ...x, dayNotes: { ...x.dayNotes, ['aes:' + m.id]: e.target.value } }))
+                          }
+                        />
+                        {isCustom && (
+                          <div className="row" style={{ gap: 6, justifyContent: 'flex-end', marginTop: 6 }}>
+                            <button
+                              type="button"
+                              className="mini"
+                              onClick={() => {
+                                setEditingAesId(m.id)
+                                setAesTitle(m.title)
+                                setAesEn(m.en)
+                                setAesCat(m.category || AESTHETIC_CATEGORIES[0])
+                                setAesFocus(m.focus)
+                                setAesPearls(m.pearls.join('\n'))
+                                setAesDangers((m.dangerZones || []).join('\n'))
+                                setAesErr('')
+                                setAesComposer('manual')
+                              }}
+                            >
+                              ✏️ ویرایش درس
+                            </button>
+                            <button
+                              type="button"
+                              className="mini"
+                              onClick={() => {
+                                set((x) => ({
+                                  ...x,
+                                  academyLessons: x.academyLessons.filter((l) => l.id !== m.id),
+                                }))
+                                if (openAes === m.id) setOpenAes('')
+                              }}
+                            >
+                              🗑 حذف
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                )
+              })}
+            </div>
           </div>
-        </div>
-      )}
+        )
+      })()}
 
       {tab === 'skin' && (
         <>
@@ -1023,14 +1546,77 @@ export default function Beauty({ sub }: { sub: string }) {
               setPi(r.cover || '')
               setPa(r.desc || '')
               setPc(r.genre || '')
+              setPs(r.skin || '')
+              setPh(r.howto || '')
+              setAddPhotoCands([])
             }}
           />
-          {pi && <img src={pi} alt="تصویر محصول" height={90} style={{ objectFit: 'contain' }} />}
-          <QuickChips
-            label="نوع محصول:"
-            opts={['سرم', 'کرم مرطوب‌کننده', 'ضدآفتاب', 'شوینده', 'تونر', 'ماسک', 'رژ لب', 'میست']}
-            onPick={(o) => setN(o + ' ')}
-          />
+          <div className="row" style={{ alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 10 }}>
+            <Product3DThumb
+              product={{
+                name: n || 'سرم جدید',
+                brand: b,
+                cat: pc,
+                actives: pa,
+                img: pi || undefined,
+              }}
+              size={112}
+            />
+            <div style={{ flex: 1, minWidth: 200, display: 'flex', flexDirection: 'column', gap: 6 }}>
+              <QuickChips
+                label="نوع محصول:"
+                opts={['سرم', 'کرم مرطوب‌کننده', 'ضدآفتاب', 'شوینده', 'تونر', 'ماسک', 'رژ لب', 'میست']}
+                onPick={(o) => setN(o + ' ')}
+              />
+              <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
+                <button
+                  type="button"
+                  className="mini on"
+                  disabled={addPhotoBusy || (!n.trim() && !b.trim())}
+                  onClick={async () => {
+                    setAddPhotoBusy(true)
+                    try {
+                      const { candidates } = await searchProductImagesOnline(n, b, pc)
+                      setAddPhotoCands(candidates)
+                      if (candidates[0]) setPi(candidates[0].url)
+                    } finally {
+                      setAddPhotoBusy(false)
+                    }
+                  }}
+                >
+                  {addPhotoBusy ? '⏳ جست‌وجوی عکس…' : '🌐 پیدا کردن عکس آنلاین'}
+                </button>
+                {pi && (
+                  <button type="button" className="mini" onClick={() => setPi('')}>
+                    ↺ پاک کردن عکس
+                  </button>
+                )}
+              </div>
+            </div>
+          </div>
+          {addPhotoCands.length > 0 && (
+            <div className="b-photo-cands">
+              {addPhotoCands.map((c) => (
+                <button
+                  key={c.url}
+                  type="button"
+                  className={'b-photo-cand' + (pi === c.url ? ' on' : '')}
+                  onClick={() => setPi(c.url)}
+                  title={c.title}
+                >
+                  <img
+                    src={getProxyImageUrl(c.url)}
+                    alt={c.title}
+                    referrerPolicy="no-referrer"
+                    onError={(e) => {
+                      if (e.currentTarget.src !== c.url) e.currentTarget.src = c.url
+                    }}
+                  />
+                  <small>{c.source}</small>
+                </button>
+              ))}
+            </div>
+          )}
           <div className="row">
             <input placeholder="نام محصول" value={n} onChange={(e) => setN(e.target.value)} />
             <input placeholder="برند" value={b} onChange={(e) => setB(e.target.value)} />
@@ -1042,6 +1628,7 @@ export default function Beauty({ sub }: { sub: string }) {
               onPick={setB}
             />
           )}
+          <input placeholder="نوع پوست مناسب (اختیاری)" value={ps} onChange={(e) => setPs(e.target.value)} />
           <input placeholder="مواد فعال (اختیاری)" value={pa} onChange={(e) => setPa(e.target.value)} />
           <input placeholder="طرز استفاده (اختیاری)" value={ph} onChange={(e) => setPh(e.target.value)} />
           <button className="pbig" onClick={add}>
@@ -1052,42 +1639,48 @@ export default function Beauty({ sub }: { sub: string }) {
 
       {tab === 'products' && (
         <>
-          {s.products.some((p) => kindOf(p) === 'serum') && (
-            <div className="serumshow">
-              <h4>✨ ویترین سرم‌ها</h4>
-              <div className="serumrow">
-                {s.products
-                  .filter((p) => kindOf(p) === 'serum')
-                  .map((p) => (
-                    <button key={p.id} className="serumi" onClick={() => setSel(p.id)}>
-                      {p.img ? (
-                        <img src={p.img} alt={p.name} height={150} style={{ objectFit: 'contain' }} />
-                      ) : (
-                        <ProductArt kind="serum" size={170} />
-                      )}
-                      <b>{p.name}</b>
-                      <small>{p.brand}</small>
-                    </button>
-                  ))}
-              </div>
-            </div>
-          )}
-          <div className="shelf">
+          <BeautyVanity3D
+            products={s.products}
+            selectedId={sel}
+            amIds={s.routines.find((r) => r.id === 'am')?.items || []}
+            pmIds={s.routines.find((r) => r.id === 'pm')?.items || []}
+            onSelect={(id) => setSel(id)}
+            onMoveProduct={(id, pos) => up(id, { deskPos: pos })}
+            onResetPositions={() =>
+              set((x) => ({
+                ...x,
+                products: x.products.map((p) => ({ ...p, deskPos: undefined })),
+              }))
+            }
+            onFindPhoto={(p) => void findOnlinePhotoForProduct(p)}
+            onBulkFindPhotos={() => void findOnlinePhotosForAll()}
+            bulkPhotoBusy={bulkPhotoBusy}
+            photoFetchingId={photoBusyId}
+          />
+          {photoMsg && <div className="b-ai-ans" style={{ marginBottom: 8 }}>{photoMsg}</div>}
+          <div className="shelf" data-testid="beauty-shelf">
             {s.products.map((p) => (
-              <div className="card pcard" key={p.id}>
+              <div className={'card pcard' + (sel === p.id ? ' on' : '')} key={p.id}>
                 <button className="pmain" onClick={() => setSel(p.id)}>
-                  {p.img ? (
-                    <img src={p.img} alt={p.name} height={60} style={{ objectFit: 'contain' }} />
-                  ) : (
-                    <ProductArt kind={kindOf(p)} size={84} />
-                  )}
+                  <Product3DThumb product={p} size={114} />
                   {p.fav ? '💜 ' : ''}
                   {p.name}
-                  <small>{p.brand}</small>
+                  <small>{p.brand || (p.img ? '✓ عکس آنلاین روی مدل سه‌بعدی' : 'مدل سه‌بعدی آماده')}</small>
                 </button>
-                <button className="puse" onClick={() => setFx(p)}>
-                  ✋ برداشتن و استفاده
-                </button>
+                <div className="row" style={{ gap: 4 }}>
+                  <button className="puse" style={{ flex: 1 }} onClick={() => setFx(p)}>
+                    ✋ برداشتن و استفاده
+                  </button>
+                  <button
+                    type="button"
+                    className="mini"
+                    title="پیدا کردن عکس آنلاین"
+                    disabled={photoBusyId === p.id}
+                    onClick={() => void findOnlinePhotoForProduct(p)}
+                  >
+                    {photoBusyId === p.id ? '⏳' : '🌐'}
+                  </button>
+                </div>
               </div>
             ))}
           </div>
@@ -1095,18 +1688,60 @@ export default function Beauty({ sub }: { sub: string }) {
             <Empty icon="🧴" text="هنوز محصولی ثبت نشده؛ از تب «✨ AI پوست و پزشکی» یا «افزودن» شروع کنید." />
           )}
           {P && (
-            <div className="card">
-              <div className="row">
-                <h3>{P.name}</h3>
-                <button
-                  type="button"
-                  className="mini"
-                  disabled={fillBusy}
-                  onClick={() => void fillProductWithAi(P)}
-                >
-                  {fillBusy ? '⏳ در حال جست‌وجو…' : '✨ تکمیل اطلاعات با AI و وب'}
-                </button>
+            <div className="card" data-testid="product-inspector">
+              <div className="row" style={{ justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10 }}>
+                <div className="row" style={{ alignItems: 'center', gap: 10 }}>
+                  <Product3DThumb product={P} size={112} />
+                  <div>
+                    <h3 style={{ margin: 0 }}>{P.name}</h3>
+                    <small className="muted">{[P.brand, P.cat].filter(Boolean).join(' · ') || 'مدل سه‌بعدی اختصاصی روی میز'}</small>
+                  </div>
+                </div>
+                <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
+                  <button
+                    type="button"
+                    className="mini on"
+                    disabled={photoBusyId === P.id}
+                    onClick={() => void findOnlinePhotoForProduct(P, false)}
+                  >
+                    {photoBusyId === P.id ? '⏳ جست‌وجوی عکس…' : '🌐 جست‌وجوی عکس آنلاین از اینترنت'}
+                  </button>
+                  <button
+                    type="button"
+                    className="mini"
+                    disabled={fillBusy}
+                    onClick={() => void fillProductWithAi(P)}
+                  >
+                    {fillBusy ? '⏳ در حال جست‌وجو…' : '✨ تکمیل اطلاعات با AI و وب'}
+                  </button>
+                </div>
               </div>
+              {photoCands[P.id]?.length ? (
+                <div>
+                  <small className="muted">انتخاب عکس آنلاین برای برچسب مدل سه‌بعدی:</small>
+                  <div className="b-photo-cands">
+                    {photoCands[P.id].map((c) => (
+                      <button
+                        key={c.url}
+                        type="button"
+                        className={'b-photo-cand' + (P.img === c.url ? ' on' : '')}
+                        onClick={() => up(P.id, { img: c.url })}
+                        title={c.title}
+                      >
+                        <img
+                          src={getProxyImageUrl(c.url)}
+                          alt={c.title}
+                          referrerPolicy="no-referrer"
+                          onError={(e) => {
+                            if (e.currentTarget.src !== c.url) e.currentTarget.src = c.url
+                          }}
+                        />
+                        <small>{c.source}</small>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              ) : null}
               {aiErr && <div className="aid-err">⚠️ {aiErr}</div>}
               <input value={P.name} onChange={(e) => up(P.id, { name: e.target.value })} />
               {fields.map(([k, l]) => (
@@ -1127,22 +1762,29 @@ export default function Beauty({ sub }: { sub: string }) {
                 opts={['خشک', 'چرب', 'مختلط', 'حساس', 'نرمال']}
                 onPick={(o) => up(P.id, { skin: o })}
               />
-              <label className="btn">
-                تصویر محصول
-                <input
-                  hidden
-                  type="file"
-                  accept="image/*"
-                  onChange={(e) => {
-                    const f = e.target.files?.[0]
-                    if (f) {
-                      const r = new FileReader()
-                      r.onload = () => up(P.id, { img: String(r.result) })
-                      r.readAsDataURL(f)
-                    }
-                  }}
-                />
-              </label>
+              <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
+                <label className="btn">
+                  تصویر دلخواه از دستگاه
+                  <input
+                    hidden
+                    type="file"
+                    accept="image/*"
+                    onChange={(e) => {
+                      const f = e.target.files?.[0]
+                      if (f) {
+                        const r = new FileReader()
+                        r.onload = () => up(P.id, { img: String(r.result) })
+                        r.readAsDataURL(f)
+                      }
+                    }}
+                  />
+                </label>
+                {P.img && (
+                  <button type="button" className="mini" onClick={() => up(P.id, { img: undefined })}>
+                    ↺ حذف عکس آنلاین
+                  </button>
+                )}
+              </div>
               <small className="muted">سابقهٔ استفاده: {uses(P.id).slice(0, 5).map(faDate).join('، ') || 'ثبت نشده'}</small>
               <div className="row">
                 <button className="puse" onClick={() => setFx(P)}>

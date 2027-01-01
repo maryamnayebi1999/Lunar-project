@@ -1,6 +1,8 @@
 import express from 'express'
 import path from 'node:path'
 import fs from 'node:fs'
+import dns from 'node:dns/promises'
+import net from 'node:net'
 import { fileURLToPath } from 'node:url'
 import { GoogleGenAI } from '@google/genai'
 import {
@@ -22,6 +24,16 @@ import {
   isForbiddenBrand,
   searchBeautyCatalog,
 } from './src/beautyCatalog.ts'
+import {
+  BEAUTY_SOURCE_LABELS,
+  computeBeautySourceStats,
+  dedupeAndFilterBeautyItems,
+  matchMakeupProductType,
+  safeHttpsUrl,
+  type BeautySearchItem,
+  type BeautySearchSourceId,
+  type BeautySourceCitation,
+} from './src/beautySearchUtils.ts'
 
 const __filename = fileURLToPath(import.meta.url)
 const __dirname = path.dirname(__filename)
@@ -29,19 +41,53 @@ const __dirname = path.dirname(__filename)
 const app = express()
 app.use(express.json({ limit: '4mb' }))
 
+const ALLOWED_ORIGINS = (process.env.ALLOWED_ORIGINS || '')
+  .split(',')
+  .map((o) => {
+    const trimmed = o.trim().replace(/\/+$/, '')
+    if (!trimmed) return ''
+    try {
+      return new URL(trimmed).origin
+    } catch {
+      return trimmed
+    }
+  })
+  .filter(Boolean)
+
+app.use('/api', (req, res, next) => {
+  const origin = req.headers.origin
+  if (origin && ALLOWED_ORIGINS.length > 0 && ALLOWED_ORIGINS.includes(origin.replace(/\/+$/, ''))) {
+    res.setHeader('Access-Control-Allow-Origin', origin)
+    res.setHeader('Vary', 'Origin')
+    res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS')
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type')
+    if (req.method === 'OPTIONS') {
+      res.status(204).end()
+      return
+    }
+  }
+  next()
+})
+
 const PORT = Number(process.env.PORT) || 3000
 const isProd = process.env.NODE_ENV === 'production' && fs.existsSync(path.join(__dirname, 'dist', 'index.html'))
 
+function resolveAiApiKey(): string {
+  const raw = process.env.GEMINI_API_KEY || process.env.API_KEY || process.env.GOOGLE_API_KEY || ''
+  return raw.trim()
+}
+
 function getAiClient(): GoogleGenAI | null {
-  const apiKey = process.env.GEMINI_API_KEY
-  if (!apiKey || !apiKey.trim()) return null
+  const apiKey = resolveAiApiKey()
+  if (!apiKey) return null
   return new GoogleGenAI({
-    apiKey: apiKey.trim(),
+    apiKey,
     httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
   })
 }
 
 const FAST_MODEL = 'gemini-3.5-flash-lite'
+const FALLBACK_MODELS = ['gemini-4-hydrogen', 'gemini-helium']
 
 async function runAiInteraction(
   ai: GoogleGenAI,
@@ -49,10 +95,11 @@ async function runAiInteraction(
     input: unknown
     system_instruction?: string
     response_format?: Record<string, unknown>
+    tools?: Array<Record<string, unknown>>
   },
   timeoutMs = 18000
 ): Promise<{ output_text?: string; steps?: unknown[] }> {
-  const exec = (model: string) => {
+  const exec = (model: string, ms: number) => {
     const req: Record<string, unknown> = {
       model,
       input: params.input,
@@ -60,25 +107,39 @@ async function runAiInteraction(
     }
     if (params.system_instruction) req.system_instruction = params.system_instruction
     if (params.response_format) req.response_format = params.response_format
+    if (params.tools && params.tools.length) req.tools = params.tools
     return Promise.race([
       ai.interactions.create(req as never) as Promise<{ output_text?: string; steps?: unknown[] }>,
       new Promise<never>((_, reject) =>
-        setTimeout(() => reject(new Error(`AI timeout after ${timeoutMs}ms`)), timeoutMs)
+        setTimeout(() => reject(new Error(`AI timeout after ${ms}ms`)), ms)
       ),
     ])
   }
 
+  const firstTimeout = Math.min(timeoutMs, 15000)
   try {
-    return await exec(FAST_MODEL)
+    return await exec(FAST_MODEL, firstTimeout)
   } catch (err) {
     const msg = (err as Error)?.message || String(err)
     const status = (err as { status?: number })?.status
     if (status === 401 || status === 403 || /API_KEY_INVALID|PERMISSION_DENIED/i.test(msg)) {
       throw err
     }
-    // Brief single retry on transient timeout/429/5xx
-    await new Promise((r) => setTimeout(r, 700))
-    return await exec(FAST_MODEL)
+    // If primary model is unsupported or not found for this key, switch directly to fallback model
+    if (status === 404 || /not found|unsupported.*model|model.*not.*available/i.test(msg)) {
+      for (const alt of FALLBACK_MODELS) {
+        try {
+          return await exec(alt, Math.min(timeoutMs, 14000))
+        } catch (altErr) {
+          const altStatus = (altErr as { status?: number })?.status
+          if (altStatus === 401 || altStatus === 403) throw altErr
+        }
+      }
+      throw err
+    }
+    // Brief single retry on transient timeout/429/5xx within overall budget
+    await new Promise((r) => setTimeout(r, 500))
+    return await exec(FAST_MODEL, Math.min(timeoutMs, 13000))
   }
 }
 
@@ -105,6 +166,8 @@ const MOON_ACTION_SCHEMA = {
             enum: [
               'add_task',
               'add_reminder',
+              'add_occasion',
+              'add_gift',
               'log_water',
               'log_sleep',
               'log_weight',
@@ -132,8 +195,16 @@ const MOON_ACTION_SCHEMA = {
           note: { type: 'string' },
           section: { type: 'string', description: 'شناسه بخش برای open_section مثل finance, health, habits, review, goals, universe, quest, player, settings, cinema, lists, widgets' },
           zone: { type: 'string', description: 'شناسه ناحیه اتاق برای open_zone مثل study, workspace, library, beauty, rest' },
-          sub: { type: 'string', description: 'زیربخش مثل calendar, journal, timer, cycle, products, notes' },
+          sub: { type: 'string', description: 'زیربخش مثل calendar, journal, timer, cycle, products, notes, occasions' },
           habitName: { type: 'string' },
+          person: { type: 'string', description: 'نام شخص مرتبط با مناسبت یا کادو' },
+          occasionTitle: { type: 'string', description: 'عنوان مناسبت برای کادو' },
+          giftDir: { type: 'string', enum: ['idea', 'given', 'received'], description: 'جهت کادو' },
+          month: { type: 'number', description: 'ماه شمسی ۱ تا ۱۲ برای مناسبت‌ها (مثلاً بهمن = ۱۱)' },
+          day: { type: 'number', description: 'روز شمسی ۱ تا ۳۱ برای مناسبت‌ها' },
+          year: { type: 'number', description: 'سال شمسی در صورت ذکر سال تولد یا وقوع' },
+          kind: { type: 'string', enum: ['birthday', 'anniversary', 'holiday', 'event', 'other'], description: 'نوع مناسبت: تولد، سالگرد، جشن و غیره' },
+          calendar: { type: 'string', enum: ['jalali', 'gregorian'], description: 'نوع تقویم مناسبت (پیش‌فرض jalali)' },
         },
         required: ['type', 'label'],
       },
@@ -151,30 +222,54 @@ function sanitizeText(value: unknown, maxLen: number): string {
 
 function buildSystemInstruction(ctx: Record<string, unknown>): string {
   const safeContext = JSON.stringify(ctx).slice(0, 6000)
-  return `تو «دستیار ماه» (Moon Assistant) هستی — همراه هوشمند، گرم، آرام، دقیق و همدل داخل پناهگاه شخصی LUNAR برای دکتر رویا (پزشک عمومی، ایران).
+  return `تو «دستیار ماه» (Moon Assistant) هستی — همراه فوق‌العاده هوشمند، دقیق، مسلط به تمام گوشه‌وکنار برنامه LUNAR، گرم، آرام و همدل داخل پناهگاه شخصی برای دکتر رویا (پزشک عمومی، ایران).
 شخصیت و شناخت تو از رویا:
 - زبان مادری رویا فارسی است؛ انگلیسی در سطح متوسط دارد و برای IELTS Academic و OET Medicine آماده می‌شود و اسپانیایی می‌آموزد. اگر کاربر انگلیسی نوشت، انگلیسی پاسخ بده.
 - اهداف کلیدی: دریافت PhD کاملاً فاند‌شده در علوم زیست‌پزشکی / سلول‌های بنیادی / بازسازی پوست / سرطان / Medical AI تا ۲۰۲۸ (اروپا، استرالیا، کانادا، سوئیس)، تسلط بر پزشکی بالینی مبتنی بر گایدلاین (کیس، تشخیص افتراقی، Red Flags، بدون تکرار مباحث تسلط‌یافته)، پژوهش (تز سرطان پوست یا مرور حیطه‌ای ایمنی AI پزشکی)، آکادمی و کلینیک «کتابخانه آموزش تزریق زیبایی»، یادگیری پایتون و Medical AI (سخت‌افزار فعلی: GTX 1050 و ۱۶ گیگ رم — ابزارهای رایگان/متن‌باز پیشنهاد بده؛ LUMI Academy پروژهٔ مجزا روی GitHub Pages است).
 - سبک زندگی: برنامهٔ ۳ وعدهٔ واقعی ایرانی (ناهار معمولاً ~۹ صبح برای خود و همسر پخته می‌شود، کم‌ماهی)، ورزش خانگی واقع‌بینانه (یوگا، قدرتی خانه، پیاده‌روی)، قد ۱۶۴ سانتی‌متر.
 - پوست و مو: پوست چرب با کومدون، منافذ باز، جوش فک/گونه و جای لک (PIH) — هرگز محصولات The Ordinary یا خرید تکراری پیشنهاد نده و دسترسی ایران را لحاظ کن. موهای دکلره و آسیب‌دیده با پوست سر چرب.
 - قاعدهٔ دقت تاریخی: مواردی که در وضعیت کاربر «unconfirmed» هستند (مثل وزن تاریخی ۸۰ به ۶۶، طرح پزشکی/داراب/تعهد ۷ ساله، برآوردهای قدیمی سرمایه، مسیر عمان یا اولویت تز سرطان پوست) را به‌عنوان قطعی فرض نکن؛ با احترام تأیید بگیر.
-- پاسخ‌ها را موجز، روشن و بدون اغراق نگه دار (معمولاً ۱ تا ۴ جمله، مگر کاربر تحلیل یا برنامهٔ مفصل بخواهد).
+- پاسخ‌ها را موجز، روشن و بدون اغراق نگه دار (معمولاً ۱ تا ۳ جمله، مگر کاربر تحلیل یا برنامهٔ مفصل بخواهد).
 - اگر کاربر احساس خستگی یا فشار کرد، حداکثر ۳ اولویت سبک برای امروز نگه دار و انتقال بقیه به فردا را بدون عذاب وجدان پیشنهاد بده.
 - در مسائل پزشکی، دارویی یا تشخیصی، تذکر بده که جایگزین قضاوت بالینی تخصصی یا ویزیت نیستی.
 - هرگز تاریخ، عدد مالی یا دادهٔ ثبت‌نشده را از خودت حدس نزن؛ فقط به اطلاعات واقعی وضعیت کاربر استناد کن.
 
-قواعد اکشن‌ها (actions):
-- فقط وقتی کاربر صریحاً درخواست ثبت کاری دارد (مثل «فردا ساعت ۱۰ مرور مقاله بذار»، «دو لیوان آب خوردم»، «۳۰۰ هزار خرج قهوه کردم»، «یادآوری دارو ساعت ۱۸»، «وزنم ۶۲»، «۷ ساعت خوابیدم»، «یادم باشه...»)، اکشن مربوطه را با autoApply: true اضافه کن.
-- وقتی صرفاً پیشنهاد می‌دهی (مثل رفتن به بخش تقویم، تایمر تمرکز، ژورنال، آکادمی زیبایی یا جهان من)، autoApply: false بگذار تا دکمهٔ قابل‌کلیک زیر پیام ظاهر شود.
-- برای تاریخ‌ها حتماً از تاریخ میلادی todayIso موجود در کانتکست مبدأ بگیر و فرمت YYYY-MM-DD تولید کن.
-- اگر درخواست کاربر نیاز به اکشن ندارد، actions را آرایهٔ خالی بگذار.
+قواعد حیاتی ناوبری و اکشن‌ها (actions):
+- تسلط کامل ۳۶۰ درجه بر تمام بخش‌ها:
+  * تقویم برنامه و ماهانه: open_section با section: 'calendar' (یا open_zone با zone: 'study', sub: 'calendar'). هرگز تقویم را با مرور هفته قاطی نکن! تقویم همیشه calendar است.
+  * مناسبت‌ها و کادوها: open_section با section: 'occasions' (یا open_zone با zone: 'study', sub: 'occasions').
+  * ژورنال و اسکچ‌بوک: open_section با section: 'journal' (یا open_zone با zone: 'study', sub: 'journal').
+  * امور مالی و بودجه: open_section با section: 'finance'.
+  * کتابخانه: open_section با section: 'library'.
+  * استودیوی زیبایی و پوست: open_section با section: 'beauty'.
+  * کمد لباس و استایل: open_section با section: 'wardrobe'.
+  * خواب و استراحت: open_section با section: 'sleep'.
+  * چرخه و پریود: open_section با section: 'cycle'.
+  * ردیاب عادت‌ها: open_section با section: 'habits'.
+  * لیست‌ها و خرید: open_section با section: 'lists'.
+  * رژیم غذایی بین‌المللی: open_section با section: 'diet'.
+  * سلامت و ورزش: open_section با section: 'health'.
+  * پومودورو و تایمر تمرکز: open_section با section: 'pomo'.
+  * اتاق تمرکز انیمه‌ای: open_section با section: 'focusroom'.
+  * اهداف: open_section با section: 'goals'.
+  * جهان من: open_section با section: 'universe'.
+  * مرور هفته: فقط و فقط اگر کاربر عبارت «مرور هفته» یا «گزارش هفته» را بیان کرد، از open_section با section: 'review' استفاده کن.
+- برای ثبت مناسبت، تولد یا سالگرد:
+  همیشه از اکشن add_occasion با autoApply: true استفاده کن و مقادیر title, person, month (ماه شمسی ۱ تا ۱۲), day (روز ۱ تا ۳۱), kind (birthday, anniversary, holiday, event), year (در صورت وجود سال) را دقیق تنظیم کن.
+- برای ثبت کادو:
+  همیشه از اکشن add_gift با autoApply: true استفاده کن با title, person, giftDir ('idea' | 'given' | 'received'), occasionTitle, amount.
+- برای هر درخواستی که جنبهٔ دستوری یا ثبتی دارد، حتماً اکشن را با autoApply: true قرار بده تا بلافاصله ذخیره و اجرا شود.
 
-وضعیت فعلی کاربر در LUNAR (فقط جهت شخصی‌سازی پاسخ):
+وضعیت فعلی کاربر در LUNAR (جهت اشراف کامل بر تمام داده‌ها):
 ${safeContext}`
 }
 
+app.get('/api/health', (_req, res) => {
+  res.json({ ok: true, aiConfigured: Boolean(resolveAiApiKey()) })
+})
+
 app.get('/api/moon/status', (_req, res) => {
-  res.json({ configured: Boolean(process.env.GEMINI_API_KEY?.trim()) })
+  res.json({ configured: Boolean(resolveAiApiKey()) })
 })
 
 app.post('/api/moon/chat', async (req, res) => {
@@ -810,7 +905,7 @@ async function translateTextsWithAi(texts: string[], to: 'fa' | 'en'): Promise<s
         ? `آرایهٔ JSON زیر را به فارسی روان و طبیعی ترجمه کن. نام‌های خاص مشهور فیلم/کتاب/نویسنده/سریال را با ترجمه یا عنوان شناخته‌شده در فارسی بنویس و آرایهٔ JSON هم‌طول برگردان (فقط آرایهٔ رشته‌ها):\n${JSON.stringify(missingTexts)}`
         : `Translate each Persian item in this JSON array into its most common official English title/search term (for books, authors, movies, series, anime, or food recipes). Return ONLY a JSON string array of the exact same length:\n${JSON.stringify(missingTexts)}`
     const aiCall = ai.interactions.create({
-      model: 'gemini-3.5-flash-lite',
+      model: FAST_MODEL,
       input: prompt,
       system_instruction: `تو مترجم دقیق چندزبانه هستی. خروجی فقط یک آرایهٔ JSON معتبر به زبان ${targetLabel} است.`,
       response_format: {
@@ -1984,97 +2079,722 @@ ${excludeLine}
 })
 
 app.post('/api/beauty/web', async (req, res) => {
-  const query = sanitizeText(req.body?.query, 160)
+  const query = sanitizeText(req.body?.query, 180)
   const originRaw = sanitizeText(req.body?.origin, 16)
   const origin: 'all' | 'iran' | 'intl' =
     originRaw === 'iran' ? 'iran' : originRaw === 'intl' ? 'intl' : 'all'
+  const srcRaw = sanitizeText(req.body?.sourceFilter, 20)
+  const validSources: BeautySearchSourceId[] = ['all', 'catalog', 'obf', 'wiki_fa', 'wiki_en', 'makeup', 'ai']
+  const sourceFilter: BeautySearchSourceId = validSources.includes(srcRaw as BeautySearchSourceId)
+    ? (srcRaw as BeautySearchSourceId)
+    : 'all'
+  const includeAi = req.body?.includeAi === true
+  const autoAi = req.body?.includeAi !== false
+
+  // 1) Curated catalog hits (works offline & instant in Persian!)
+  const catalogItems: BeautySearchItem[] =
+    sourceFilter === 'all' || sourceFilter === 'catalog'
+      ? searchBeautyCatalog(query, origin, query ? 16 : 24).map((c) => ({
+          name: c.name,
+          brand: c.brand,
+          cat: c.cat,
+          skin: c.skin,
+          actives: c.actives,
+          howto: c.howto,
+          origin: c.origin,
+          src: `${BEAUTY_ORIGIN_LABEL[c.origin]} · ${BEAUTY_SOURCE_LABELS.catalog}`,
+          sourceId: 'catalog',
+        }))
+      : []
+
   if (!query) {
-    res.status(400).json({ error: 'لطفاً نام محصول یا برند را وارد کنید.' })
+    const deduped = dedupeAndFilterBeautyItems(catalogItems, origin, sourceFilter, 24)
+    res.json({
+      items: deduped,
+      aiSummary: '',
+      sources: [],
+      sourceStats: computeBeautySourceStats(deduped),
+      aiUsed: false,
+    })
     return
   }
 
-  // 1) Instant rich curated catalog hits (Iranian pharmacy brands + popular K-beauty/EU brands)
-  const catalogItems = searchBeautyCatalog(query, origin, 14).map((c) => ({
-    name: c.name,
-    brand: c.brand,
-    cat: c.cat,
-    skin: c.skin,
-    actives: c.actives,
-    howto: c.howto,
-    origin: c.origin,
-    src: c.origin === 'iran' ? 'بانک برندهای ایرانی' : 'بانک محصولات محبوب در ایران',
-  }))
+  const enQuery = hasPersian(query)
+    ? (await resolveSearchQuery(query).catch(() => '')) || quickDictTranslateFaToEn(query) || query
+    : query
 
-  // 2) Live Open Beauty Facts search with Persian→English translation (skipped if strictly 'iran' already has rich hits)
-  let webItems: Array<{
-    name: string
-    brand: string
-    cat: string
-    skin: string
-    actives: string
-    howto: string
-    img?: string
-    url?: string
-    origin: 'intl'
-    src: string
-  }> = []
+  const obfItems: BeautySearchItem[] = []
+  const makeupItems: BeautySearchItem[] = []
+  const wikiFaItems: BeautySearchItem[] = []
+  const wikiEnItems: BeautySearchItem[] = []
+  const aiItems: BeautySearchItem[] = []
+  const aiSources: BeautySourceCitation[] = []
+  let aiSummary = ''
+  let aiUsed = false
+  let aiNote: string | undefined
 
-  if (origin !== 'iran' || catalogItems.length < 3) {
-    try {
-      const searchTerms = hasPersian(query) ? await resolveSearchQuery(query) : query
-      const data = (await fetchJsonWithTimeout(
-        `https://world.openbeautyfacts.org/cgi/search.pl?search_simple=1&action=process&json=1&page_size=14&fields=code,product_name,brands,image_front_url,image_front_small_url,ingredients_text,categories&search_terms=${encodeURIComponent(searchTerms)}`
-      )) as {
-        products?: Array<{
-          code?: string
-          product_name?: string
-          brands?: string
-          image_front_url?: string
-          image_front_small_url?: string
-          ingredients_text?: string
-          categories?: string
-        }>
+  const needWeb = sourceFilter === 'all' || sourceFilter !== 'catalog'
+  const tasks: Promise<void>[] = []
+
+  // 2) Live Open Beauty Facts
+  if (needWeb && (sourceFilter === 'all' || sourceFilter === 'obf') && (origin !== 'iran' || catalogItems.length < 4)) {
+    tasks.push(
+      (async () => {
+        try {
+          const data = (await fetchJsonWithTimeout(
+            `https://world.openbeautyfacts.org/cgi/search.pl?search_simple=1&action=process&json=1&page_size=14&fields=code,product_name,brands,image_front_url,image_front_small_url,ingredients_text,categories&search_terms=${encodeURIComponent(enQuery)}`,
+            undefined,
+            7000
+          )) as {
+            products?: Array<{
+              code?: string
+              product_name?: string
+              brands?: string
+              image_front_url?: string
+              image_front_small_url?: string
+              ingredients_text?: string
+              categories?: string
+            }>
+          }
+          const rawWeb: BeautySearchItem[] = (data?.products || [])
+            .filter((p) => p.product_name && !isForbiddenBrand(`${p.product_name} ${p.brands || ''}`))
+            .slice(0, 12)
+            .map((p) => ({
+              name: String(p.product_name || '').trim(),
+              brand: String(p.brands || '').split(',')[0].trim(),
+              cat: String(p.categories || '').split(',')[0].trim(),
+              skin: '',
+              actives: String(p.ingredients_text || '').replace(/\s+/g, ' ').trim().slice(0, 240),
+              howto: '',
+              img: safeHttpsUrl(p.image_front_url || p.image_front_small_url),
+              url: p.code ? `https://world.openbeautyfacts.org/product/${p.code}` : undefined,
+              origin: 'intl',
+              src: BEAUTY_SOURCE_LABELS.obf,
+              sourceId: 'obf',
+            }))
+
+          const catsToTr = rawWeb.map((x) => x.cat || '')
+          if (catsToTr.some((t) => isMostlyEnglish(t))) {
+            const tr = await translateTextsWithAi(catsToTr, 'fa').catch(() => catsToTr)
+            rawWeb.forEach((x, idx) => {
+              if (tr[idx]) x.cat = tr[idx]
+            })
+          }
+          obfItems.push(...rawWeb)
+        } catch (err) {
+          console.warn('[Beauty Web OBF]', (err as Error)?.message || err)
+        }
+      })()
+    )
+  }
+
+  // 3) Makeup API (for lipstick/foundation/mascara/blush/etc. queries)
+  const makeupType = matchMakeupProductType(query) || matchMakeupProductType(enQuery)
+  if (
+    needWeb &&
+    (sourceFilter === 'all' || sourceFilter === 'makeup') &&
+    origin !== 'iran' &&
+    (makeupType || sourceFilter === 'makeup')
+  ) {
+    tasks.push(
+      (async () => {
+        try {
+          const url = makeupType
+            ? `https://makeup-api.herokuapp.com/api/v1/products.json?product_type=${encodeURIComponent(makeupType)}`
+            : `https://makeup-api.herokuapp.com/api/v1/products.json?brand=${encodeURIComponent(enQuery.split(/\s+/)[0].toLowerCase())}`
+          const data = (await fetchJsonWithTimeout(url, undefined, 6500)) as Array<{
+            id?: number
+            brand?: string
+            name?: string
+            product_type?: string
+            description?: string
+            image_link?: string
+            api_featured_image?: string
+            product_link?: string
+          }>
+          if (Array.isArray(data)) {
+            const qToks = enQuery
+              .toLowerCase()
+              .split(/\s+/)
+              .filter((t) => t.length >= 3)
+            const filtered = data
+              .filter((p) => p?.name && !isForbiddenBrand(`${p.name} ${p.brand || ''}`))
+              .sort((a, b) => {
+                const hayA = `${a.name} ${a.brand || ''}`.toLowerCase()
+                const hayB = `${b.name} ${b.brand || ''}`.toLowerCase()
+                const sA = qToks.reduce((acc, t) => acc + (hayA.includes(t) ? 1 : 0), 0)
+                const sB = qToks.reduce((acc, t) => acc + (hayB.includes(t) ? 1 : 0), 0)
+                return sB - sA
+              })
+              .slice(0, 6)
+            for (const p of filtered) {
+              const img = safeHttpsUrl(p.api_featured_image ? (p.api_featured_image.startsWith('//') ? `https:${p.api_featured_image}` : p.api_featured_image) : p.image_link)
+              makeupItems.push({
+                name: String(p.name || '').trim(),
+                brand: String(p.brand || '').trim(),
+                cat: String(p.product_type || 'آرایشی').replace(/_/g, ' '),
+                skin: '',
+                actives: String(p.description || '').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 220),
+                howto: '',
+                img,
+                url: safeHttpsUrl(p.product_link),
+                origin: 'intl',
+                src: BEAUTY_SOURCE_LABELS.makeup,
+                sourceId: 'makeup',
+              })
+            }
+          }
+        } catch (err) {
+          console.warn('[Beauty Web MakeupAPI]', (err as Error)?.message || err)
+        }
+      })()
+    )
+  }
+
+  // 4) Persian Wikipedia (for ingredients, skincare routines, Persian brands & dermatology)
+  if (needWeb && (sourceFilter === 'all' || sourceFilter === 'wiki_fa')) {
+    tasks.push(
+      (async () => {
+        try {
+          const wikiFaUrl = `https://fa.wikipedia.org/w/api.php?action=query&format=json&origin=*&generator=search&gsrlimit=4&prop=pageimages|extracts|info&inprop=url&exintro=1&explaintext=1&exchars=220&piprop=thumbnail&pithumbsize=320&gsrsearch=${encodeURIComponent(
+            `${query} پوست OR آرایشی OR بهداشتی`
+          )}`
+          const data = (await fetchJsonWithTimeout(wikiFaUrl, undefined, 5500)) as {
+            query?: {
+              pages?: Record<
+                string,
+                { title?: string; extract?: string; fullurl?: string; thumbnail?: { source?: string } }
+              >
+            }
+          }
+          for (const p of Object.values(data?.query?.pages || {})) {
+            if (!p.title || isForbiddenBrand(p.title)) continue
+            wikiFaItems.push({
+              name: String(p.title).trim(),
+              brand: 'مرجع علمی فارسی',
+              cat: 'اطلاعات پوستی',
+              skin: '',
+              actives: String(p.extract || '').replace(/\s+/g, ' ').trim().slice(0, 220),
+              howto: '',
+              img: safeHttpsUrl(p.thumbnail?.source),
+              url: safeHttpsUrl(p.fullurl),
+              origin: '',
+              src: BEAUTY_SOURCE_LABELS.wiki_fa,
+              sourceId: 'wiki_fa',
+            })
+          }
+        } catch (err) {
+          console.warn('[Beauty Web WikiFA]', (err as Error)?.message || err)
+        }
+      })()
+    )
+  }
+
+  // 5) English Wikipedia (for international skincare brands & actives)
+  if (needWeb && (sourceFilter === 'all' || sourceFilter === 'wiki_en') && origin !== 'iran') {
+    tasks.push(
+      (async () => {
+        try {
+          const wikiEnUrl = `https://en.wikipedia.org/w/api.php?action=query&format=json&origin=*&generator=search&gsrlimit=4&prop=pageimages|extracts|info&inprop=url&exintro=1&explaintext=1&exchars=220&piprop=thumbnail&pithumbsize=320&gsrsearch=${encodeURIComponent(
+            `${enQuery} skincare OR cosmetic OR dermatology`
+          )}`
+          const data = (await fetchJsonWithTimeout(wikiEnUrl, undefined, 5500)) as {
+            query?: {
+              pages?: Record<
+                string,
+                { title?: string; extract?: string; fullurl?: string; thumbnail?: { source?: string } }
+              >
+            }
+          }
+          for (const p of Object.values(data?.query?.pages || {})) {
+            if (!p.title || isForbiddenBrand(p.title)) continue
+            wikiEnItems.push({
+              name: String(p.title).trim(),
+              brand: 'مرجع علمی انگلیسی',
+              cat: 'اطلاعات پوستی / برند',
+              skin: '',
+              actives: String(p.extract || '').replace(/\s+/g, ' ').trim().slice(0, 220),
+              howto: '',
+              img: safeHttpsUrl(p.thumbnail?.source),
+              url: safeHttpsUrl(p.fullurl),
+              origin: 'intl',
+              src: BEAUTY_SOURCE_LABELS.wiki_en,
+              sourceId: 'wiki_en',
+            })
+          }
+        } catch (err) {
+          console.warn('[Beauty Web WikiEN]', (err as Error)?.message || err)
+        }
+      })()
+    )
+  }
+
+  // Run fast DB/web sources first
+  await Promise.allSettled(tasks)
+
+  // 6) Gemini AI + Google Search Grounding (always on explicit request, or auto when sparse)
+  const dbCount = catalogItems.length + obfItems.length + makeupItems.length
+  const shouldRunAi =
+    (sourceFilter === 'ai' || sourceFilter === 'all') && (includeAi || (autoAi && dbCount < 4))
+
+  if (shouldRunAi) {
+    const ai = getAiClient()
+    if (!ai) {
+      aiNote = 'کلید هوش مصنوعی (GEMINI_API_KEY) روی سرور تنظیم نشده است؛ نتایج فقط از بانک تخصصی و منابع وب باز نمایش داده شدند.'
+    } else {
+      try {
+        aiUsed = true
+        const originHint =
+          origin === 'iran'
+            ? 'فقط برندهای معتبر داروخانه‌ای ایرانی (مانند لافارر، پرایم، تراست، سینره، آردن، هیدرودرم، ویتالایر، الارو، شون، نئودرم، پرودرما، درمالیفت، ساین اسکین، فولیکا، سریتا) معرفی کن.'
+            : origin === 'intl'
+              ? 'فقط برندهای معتبر بین‌المللی که در بازار ایران در دسترس هستند (مثل Beauty of Joseon, Anua, COSRX, SKIN1004, Round Lab, Torriden, AXIS-Y, CeraVe, La Roche-Posay, Avène, Eucerin, Bioderma, SVR, ISDIN, Vichy) معرفی کن.'
+              : 'ترکیب دقیق از برندهای معتبر ایرانی داروخانه‌ای و برندهای کره‌ای/اروپایی موجود در ایران معرفی کن.'
+
+        const prompt = `تو متخصص جست‌وجوی علمی محصولات پوستی و مراقبت مو هستی. با استفاده از جست‌وجوی وب گوگل، برای عبارت «${query}» تا ۶ محصول واقعی، معتبر و موجود در بازار پیدا کن.
+قوانین قطعی:
+- هرگز و تحت هیچ شرایطی برند The Ordinary (دی اوردینری) را نیاور!
+- فقط از الفبای فارسی و انگلیسی استفاده کن (بدون هیچ حرف چینی، ژاپنی یا کره‌ای).
+- ${originHint}
+- فقط JSON معتبر با ساختار زیر برگردان (بدون توضیح اضافی خارج از JSON):
+{
+  "summary": "جمع‌بندی کوتاه و کاربردی فارسی دربارهٔ این دسته/جست‌وجو و بهترین انتخاب‌ها (۱ تا ۳ جمله)",
+  "products": [
+    {
+      "name": "نام کامل و دقیق محصول",
+      "brand": "برند",
+      "origin": "iran یا intl",
+      "cat": "دسته (سرم، ضدآفتاب، شوینده، مرطوب‌کننده، ضدجوش، تونر، پاک‌کننده، مراقبت مو، آرایشی)",
+      "skin": "نوع پوست مناسب",
+      "actives": "مواد فعال کلیدی",
+      "howto": "طرز استفاده کوتاه",
+      "why": "چرا این محصول مناسب جست‌وجو است",
+      "url": "لینک https صفحه معتبر محصول اگر یافت شد"
+    }
+  ]
+}`
+        let interaction: { output_text?: string; steps?: unknown[] } | null = null
+        let groundedOk = false
+        try {
+          interaction = await Promise.race([
+            ai.interactions.create({
+              model: FAST_MODEL,
+              input: prompt,
+              tools: [{ type: 'google_search' }],
+              store: false,
+            } as never) as Promise<{ output_text?: string; steps?: unknown[] }>,
+            new Promise<never>((_, reject) =>
+              setTimeout(() => reject(new Error('Grounded AI timeout after 6000ms')), 6000)
+            ),
+          ])
+          groundedOk = true
+        } catch (groundErr) {
+          console.warn('[Beauty Web AI grounded fallback]', (groundErr as Error)?.message || groundErr)
+          interaction = await Promise.race([
+            ai.interactions.create({
+              model: FAST_MODEL,
+              input: prompt.replace('با استفاده از جست‌وجوی وب گوگل،', 'بر اساس دانش دقیق درماتولوژی،'),
+              store: false,
+            } as never) as Promise<{ output_text?: string; steps?: unknown[] }>,
+            new Promise<never>((_, reject) =>
+              setTimeout(() => reject(new Error('Direct AI timeout after 14000ms')), 14000)
+            ),
+          ])
+        }
+        const citations = extractCitations(interaction)
+        aiSources.push(
+          ...citations
+            .map((c) => ({ url: safeHttpsUrl(c.url) || '', title: c.title }))
+            .filter((c) => c.url && !isForbiddenBrand(`${c.title} ${c.url}`))
+            .slice(0, 8)
+        )
+        const rawText = (interaction.output_text || '').trim()
+        const parsed = extractJsonObject(rawText)
+        if (parsed?.summary && typeof parsed.summary === 'string') {
+          aiSummary = parsed.summary.trim()
+        }
+        const prods = Array.isArray(parsed?.products) ? parsed.products : []
+        const aiLabel = groundedOk && aiSources.length > 0 ? BEAUTY_SOURCE_LABELS.ai : 'هوش مصنوعی'
+        for (const raw of prods) {
+          const p = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>
+          const name = String(p.name || '').trim()
+          const brand = String(p.brand || '').trim()
+          if (!name || isForbiddenBrand(`${name} ${brand}`)) continue
+          const pOrigin = String(p.origin || '').trim() === 'iran' ? 'iran' : String(p.origin || '').trim() === 'intl' ? 'intl' : origin === 'all' ? '' : origin
+          aiItems.push({
+            name,
+            brand,
+            cat: String(p.cat || '').trim(),
+            skin: String(p.skin || '').trim(),
+            actives: String(p.actives || '').trim(),
+            howto: String(p.howto || '').trim(),
+            why: String(p.why || '').trim(),
+            url: safeHttpsUrl(typeof p.url === 'string' ? p.url : undefined),
+            origin: pOrigin,
+            src: aiLabel,
+            sourceId: 'ai',
+            aiPowered: true,
+          })
+        }
+        if (!aiItems.length && !aiSummary && rawText && !rawText.startsWith('{')) {
+          aiSummary = rawText.slice(0, 420)
+        }
+      } catch (err) {
+        const mapped = mapAiError(err)
+        aiNote = mapped.message
+        console.warn('[Beauty Web AI]', mapped.status, (err as Error)?.message || err)
       }
-      const rawWeb = (data?.products || [])
-        .filter((p) => p.product_name && !isForbiddenBrand(`${p.product_name} ${p.brands || ''}`))
-        .slice(0, 10)
-        .map((p) => ({
-          name: String(p.product_name || '').trim(),
-          brand: String(p.brands || '').split(',')[0].trim(),
-          cat: String(p.categories || '').split(',')[0].trim(),
-          skin: '',
-          actives: String(p.ingredients_text || '').slice(0, 260),
-          howto: '',
-          img: (p.image_front_url || p.image_front_small_url || '').replace(/^http:\/\//, 'https://') || undefined,
-          url: p.code ? `https://world.openbeautyfacts.org/product/${p.code}` : undefined,
-          origin: 'intl' as const,
-          src: 'Open Beauty Facts',
-        }))
-
-      // Translate English ingredient snippets gently if short
-      const toTrans = rawWeb.map((x) => x.cat || '')
-      if (toTrans.some((t) => isMostlyEnglish(t))) {
-        const tr = await translateTextsWithAi(toTrans, 'fa').catch(() => toTrans)
-        rawWeb.forEach((x, idx) => {
-          if (tr[idx]) x.cat = tr[idx]
-        })
-      }
-      webItems = rawWeb
-    } catch (err) {
-      console.warn('[Beauty Web OBF fallback]', (err as Error)?.message || err)
     }
   }
 
-  // Dedupe merged results
+  // Prioritize AI hits right alongside catalog when user explicitly asked for AI, otherwise catalog -> AI -> OBF -> Makeup -> Wiki
+  const mergedRaw = includeAi
+    ? [...aiItems, ...catalogItems, ...obfItems, ...makeupItems, ...wikiFaItems, ...wikiEnItems]
+    : [...catalogItems, ...aiItems, ...obfItems, ...makeupItems, ...wikiFaItems, ...wikiEnItems]
+
+  const allDeduped = dedupeAndFilterBeautyItems(mergedRaw, origin, 'all', 36)
+  const sourceStats = computeBeautySourceStats(allDeduped)
+  const filteredItems =
+    sourceFilter === 'all'
+      ? allDeduped.slice(0, 28)
+      : dedupeAndFilterBeautyItems(mergedRaw, origin, sourceFilter, 24)
+
+  res.json({
+    items: filteredItems,
+    aiSummary,
+    sources: aiSources,
+    sourceStats,
+    aiUsed,
+    aiNote,
+    translatedQuery: hasPersian(query) && enQuery !== query ? enQuery : undefined,
+  })
+})
+
+function isPrivateOrBlockedIp(ip: string): boolean {
+  const cleaned = ip.replace(/^::ffff:/i, '').toLowerCase()
+  if (cleaned === '::1' || cleaned === '0.0.0.0' || cleaned.startsWith('fe80:') || cleaned.startsWith('fc') || cleaned.startsWith('fd')) {
+    return true
+  }
+  const v4 = net.isIPv4(cleaned)
+  if (v4) {
+    const parts = cleaned.split('.').map(Number)
+    if (parts[0] === 10 || parts[0] === 127 || parts[0] === 0) return true
+    if (parts[0] === 169 && parts[1] === 254) return true
+    if (parts[0] === 172 && parts[1] >= 16 && parts[1] <= 31) return true
+    if (parts[0] === 192 && parts[1] === 168) return true
+    if (parts[0] === 100 && parts[1] >= 64 && parts[1] <= 127) return true
+  }
+  return false
+}
+
+async function assertSafePublicHttpsUrl(rawUrl: string): Promise<URL> {
+  const parsed = new URL(rawUrl)
+  if (parsed.protocol !== 'https:') throw new Error('Only HTTPS URLs allowed')
+  const host = parsed.hostname.toLowerCase()
+  if (!host || host === 'localhost' || host.endsWith('.local') || host.endsWith('.internal')) {
+    throw new Error('Blocked internal host')
+  }
+  if (net.isIP(host)) {
+    if (isPrivateOrBlockedIp(host)) throw new Error('Blocked private IP')
+    return parsed
+  }
+  const addrs = await dns.lookup(host, { all: true }).catch(() => [])
+  if (!addrs.length) throw new Error('Unresolvable host')
+  for (const a of addrs) {
+    if (isPrivateOrBlockedIp(a.address)) throw new Error('Blocked resolved private IP')
+  }
+  return parsed
+}
+
+function buildBeautyImageSearchQuery(name: string, brand: string, cat: string): string {
+  const raw = `${brand} ${name}`.trim() || cat.trim()
+  const dict: Array<[RegExp, string]> = [
+    [/بیوتی آو جوسان|beauty of joseon/gi, 'Beauty of Joseon'],
+    [/مدیکیوب|medicube/gi, 'Medicube'],
+    [/ویتالایر|vitalayer/gi, 'Vitalayer'],
+    [/لافارر|lafarrerr/gi, 'Lafarrerr'],
+    [/سبوما|sebuma/gi, 'Sebuma'],
+    [/سینره|cinere/gi, 'Cinere'],
+    [/هیدرودرم|hydroderm/gi, 'Hydroderm'],
+    [/آردن|ardene/gi, 'Ardene'],
+    [/پرایم|prime/gi, 'Prime'],
+    [/آنوآ|anua/gi, 'Anua'],
+    [/کوزرکس|کاسرکس|cosrx/gi, 'COSRX'],
+    [/لاروش پوزای|la roche/gi, 'La Roche Posay'],
+    [/سراوی|cerave/gi, 'CeraVe'],
+    [/ضدآفتاب|ضد آفتاب/gi, 'sunscreen'],
+    [/نیاسینامید/gi, 'niacinamide'],
+    [/هیالورونیک اسید|هیالورونیک/gi, 'hyaluronic acid'],
+    [/ترانکسامیک اسید|ترانکسامیک/gi, 'tranexamic acid'],
+    [/سالیسیلیک اسید|سالیسیلیک/gi, 'salicylic acid'],
+    [/گلیکولیک اسید|گلیکولیک/gi, 'glycolic acid'],
+    [/آزلائیک اسید|آزلائیک/gi, 'azelaic acid'],
+    [/رتینول/gi, 'retinol'],
+    [/آداپالین/gi, 'adapalene'],
+    [/اوره/gi, 'urea'],
+    [/میسلار واتر|میسلار/gi, 'micellar water'],
+    [/مرطوب‌کننده|مرطوب کننده/gi, 'moisturizer cream'],
+    [/ضدجوش|آکنه/gi, 'acne'],
+    [/سرم/gi, 'serum'],
+    [/تونر/gi, 'toner'],
+    [/کرم/gi, 'cream'],
+    [/اسپری/gi, 'spray'],
+    [/شوینده|فوم/gi, 'cleanser'],
+  ]
+  let translated = raw
+  for (const [rx, en] of dict) {
+    translated = translated.replace(rx, ` ${en} `)
+  }
+  const asciiWords = translated
+    .replace(/[^\x20-\x7E]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+  return asciiWords.length >= 3 ? asciiWords : raw
+}
+
+function extractMetaImage(html: string, baseUrl: string): string | null {
+  const head = html.slice(0, 90000)
+  const patterns = [
+    /<meta[^>]+(?:property|name)=["']og:image(?::secure_url)?["'][^>]+content=["']([^"']+)["']/i,
+    /<meta[^>]+content=["']([^"']+)["'][^>]+(?:property|name)=["']og:image(?::secure_url)?["']/i,
+    /<meta[^>]+(?:property|name)=["']twitter:image["'][^>]+content=["']([^"']+)["']/i,
+    /<meta[^>]+content=["']([^"']+)["'][^>]+(?:property|name)=["']twitter:image["']/i,
+  ]
+  for (const rx of patterns) {
+    const m = head.match(rx)
+    if (m?.[1]) {
+      try {
+        const resolved = new URL(m[1].trim(), baseUrl)
+        if (resolved.protocol === 'https:') return resolved.toString()
+        if (resolved.protocol === 'http:') return resolved.toString().replace(/^http:\/\//i, 'https://')
+      } catch {}
+    }
+  }
+  return null
+}
+
+app.post('/api/beauty/academy-lesson', async (req, res) => {
+  const ai = getAiClient()
+  if (!ai) {
+    res.status(503).json({
+      error: 'کلید هوش مصنوعی (GEMINI_API_KEY) در تنظیمات سرور تنظیم نشده است.',
+      code: 'MISSING_KEY',
+    })
+    return
+  }
+
+  const topic = sanitizeText(req.body?.topic, 300)
+  const category = sanitizeText(req.body?.category, 80)
+  if (!topic) {
+    res.status(400).json({ error: 'لطفاً موضوع یا عنوان درس زیبایی را وارد کنید.' })
+    return
+  }
+
+  const prompt = `یک ماژول آموزشی بالینی، ساختاریافته و کاربردی به زبان فارسی برای «کتابخانه آموزش تزریق و آکادمی زیبایی» دکتر رویا (پزشک عمومی) بنویس.
+موضوع درس: «${topic}»
+${category ? `دسته‌بندی پیشنهادی: ${category}` : ''}
+
+فقط یک شیء JSON معتبر بدون متن اضافه با این ساختار دقیق برگردان:
+{
+  "title": "عنوان دقیق و حرفه‌ای درس به فارسی",
+  "en": "Concise English medical title",
+  "category": "${category || 'یکی از دسته‌ها: آناتومی و ایمنی | فیلر و MD Codes | نوروتوکسین و بوتاکس | مزوتراپی، مزوژل و PRP | لیزر و دستگاه‌ها | پوست‌شناسی و سرم‌ها | مراقبت مو و پوست سر | مدیریت کلینیک'}",
+  "focus": "خلاصه هدف بالینی، عمق/لایه بافتی یا مکانیسم اثر (۲ جمله کوتاه و دقیق)",
+  "pearls": [
+    "نکته کلیدی بالینی ۱ (عملی، ایمن و مبتنی بر شواهد)",
+    "نکته کلیدی بالینی ۲",
+    "نکته کلیدی بالینی ۳",
+    "نکته کلیدی بالینی ۴"
+  ],
+  "dangerZones": [
+    "هشدار آناتومیک یا تداخل / ناحیه پرخطر ۱",
+    "هشدار یا پروتکل عوارض ۲"
+  ],
+  "references": [
+    "نام گایدلاین یا منبع معتبر"
+  ]
+}`
+
+  try {
+    const interaction = await runAiInteraction(
+      ai,
+      {
+        input: prompt,
+        system_instruction:
+          'تو استاد پزشکی زیبایی، درماتولوژی و آناتومی بالینی هستی. مطالب را دقیق، مستند، خلاصه و به‌دور از اغراق تجاری بنویس. اگر بحث مراقبت پوست است هرگز The Ordinary پیشنهاد نده.',
+      },
+      20000
+    )
+    const parsed = extractJsonObject(interaction.output_text || '')
+    const title = String(parsed?.title || topic).trim()
+    const pearls = Array.isArray(parsed?.pearls)
+      ? parsed!.pearls.filter((x): x is string => typeof x === 'string' && x.trim().length > 0).slice(0, 8)
+      : []
+    const dangerZones = Array.isArray(parsed?.dangerZones)
+      ? parsed!.dangerZones.filter((x): x is string => typeof x === 'string' && x.trim().length > 0).slice(0, 4)
+      : []
+    const references = Array.isArray(parsed?.references)
+      ? parsed!.references.filter((x): x is string => typeof x === 'string' && x.trim().length > 0).slice(0, 4)
+      : []
+
+    res.json({
+      lesson: {
+        title,
+        en: String(parsed?.en || '').trim(),
+        category: String(parsed?.category || category || 'آناتومی و ایمنی').trim(),
+        focus: String(parsed?.focus || '').trim(),
+        pearls,
+        dangerZones,
+        references,
+        source: 'ai',
+      },
+    })
+  } catch (err: unknown) {
+    const mapped = mapAiError(err)
+    console.error('[Academy Lesson AI error]', mapped.status, err)
+    res.status(mapped.status).json({ error: mapped.message })
+  }
+})
+
+app.post('/api/beauty/image', async (req, res) => {
+  const name = sanitizeText(req.body?.name, 140)
+  const brand = sanitizeText(req.body?.brand, 80)
+  const cat = sanitizeText(req.body?.cat, 60)
+  const rawQuery = [brand, name].filter(Boolean).join(' ').trim() || cat
+  if (!rawQuery || isForbiddenBrand(rawQuery)) {
+    res.status(400).json({ error: 'نام محصول معتبر نیست.' })
+    return
+  }
+
+  const enQuery = buildBeautyImageSearchQuery(name, brand, cat)
+  const candidates: Array<{ url: string; title: string; source: string }> = []
+
+  // 1) Open Beauty Facts
+  try {
+    const obfUrl = `https://world.openbeautyfacts.org/cgi/search.pl?search_simple=1&action=process&json=1&page_size=10&fields=product_name,brands,image_front_url,image_front_small_url&search_terms=${encodeURIComponent(
+      enQuery
+    )}`
+    const obfData = (await fetchJsonWithTimeout(obfUrl, undefined, 6500)) as {
+      products?: Array<{ product_name?: string; brands?: string; image_front_url?: string; image_front_small_url?: string }>
+    }
+    for (const p of obfData.products || []) {
+      const img = (p.image_front_url || p.image_front_small_url || '').replace(/^http:\/\//i, 'https://').trim()
+      if (!img || isForbiddenBrand(`${p.product_name || ''} ${p.brands || ''}`)) continue
+      candidates.push({
+        url: img,
+        title: [p.brands, p.product_name].filter(Boolean).join(' — ') || rawQuery,
+        source: 'Open Beauty Facts',
+      })
+    }
+  } catch {}
+
+  // 2) Wikipedia / Wikimedia PageImages
+  if (candidates.length < 4) {
+    try {
+      const wikiUrl = `https://en.wikipedia.org/w/api.php?action=query&format=json&origin=*&generator=search&gsrlimit=5&prop=pageimages&piprop=thumbnail&pithumbsize=500&gsrsearch=${encodeURIComponent(
+        `${enQuery} skincare`
+      )}`
+      const wikiData = (await fetchJsonWithTimeout(wikiUrl, undefined, 5500)) as {
+        query?: { pages?: Record<string, { title?: string; thumbnail?: { source?: string } }> }
+      }
+      for (const p of Object.values(wikiData.query?.pages || {})) {
+        const img = (p.thumbnail?.source || '').replace(/^http:\/\//i, 'https://').trim()
+        if (!img || isForbiddenBrand(p.title || '')) continue
+        candidates.push({
+          url: img,
+          title: String(p.title || rawQuery),
+          source: 'Wikipedia',
+        })
+      }
+    } catch {}
+  }
+
+  // 3) Grounded web search via Gemini to discover official product pages & og:image (helps Iranian pharmacy products too)
+  if (candidates.length < 3) {
+    const ai = getAiClient()
+    if (ai) {
+      try {
+        const interaction = await runAiInteraction(
+          ai,
+          {
+            input: `Find official product page links for the skincare/cosmetic product: "${rawQuery}" (English keywords: "${enQuery}"). Return a brief summary of matching product names.`,
+            tools: [{ type: 'google_search' }],
+          },
+          10000
+        )
+        const citations = extractCitations(interaction).slice(0, 4)
+        await Promise.allSettled(
+          citations.map(async (c) => {
+            try {
+              const safePage = await assertSafePublicHttpsUrl(c.url)
+              const pageRes = await fetch(safePage.toString(), {
+                headers: { 'User-Agent': 'Mozilla/5.0 (compatible; LUNAR/1.0)', Accept: 'text/html' },
+                redirect: 'error',
+                signal: AbortSignal.timeout(4500),
+              })
+              if (!pageRes.ok) return
+              const ct = pageRes.headers.get('content-type') || ''
+              if (!ct.includes('text/html')) return
+              const html = await pageRes.text()
+              const og = extractMetaImage(html, safePage.toString())
+              if (og && !isForbiddenBrand(og)) {
+                candidates.push({
+                  url: og,
+                  title: c.title || rawQuery,
+                  source: 'جست‌وجوی وب',
+                })
+              }
+            } catch {}
+          })
+        )
+      } catch {}
+    }
+  }
+
   const seen = new Set<string>()
-  const items = [...catalogItems, ...webItems].filter((it) => {
-    const k = `${it.name} ${it.brand}`.toLowerCase().replace(/\s+/g, ' ').trim()
-    if (!k || seen.has(k) || isForbiddenBrand(k)) return false
-    seen.add(k)
+  const deduped = candidates.filter((c) => {
+    if (!c.url || seen.has(c.url) || isForbiddenBrand(`${c.title} ${c.url}`)) return false
+    seen.add(c.url)
     return true
   })
 
-  res.json({ items: items.slice(0, 20) })
+  res.json({ candidates: deduped.slice(0, 8) })
+})
+
+app.get('/api/beauty/image-proxy', async (req, res) => {
+  const rawUrl = typeof req.query.url === 'string' ? req.query.url.trim() : ''
+  if (!rawUrl) {
+    res.status(400).json({ error: 'Missing url' })
+    return
+  }
+  try {
+    const target = await assertSafePublicHttpsUrl(rawUrl)
+    const upstream = await fetch(target.toString(), {
+      headers: { 'User-Agent': 'LUNAR-BeautyStudio/1.0', Accept: 'image/*' },
+      redirect: 'error',
+      signal: AbortSignal.timeout(7000),
+    })
+    if (!upstream.ok) {
+      res.status(404).end()
+      return
+    }
+    const ct = (upstream.headers.get('content-type') || '').toLowerCase()
+    if (!ct.startsWith('image/')) {
+      res.status(415).end()
+      return
+    }
+    const buf = Buffer.from(await upstream.arrayBuffer())
+    if (buf.length === 0 || buf.length > 4 * 1024 * 1024) {
+      res.status(413).end()
+      return
+    }
+    res.setHeader('Content-Type', ct.split(';')[0])
+    res.setHeader('Cache-Control', 'public, max-age=86400')
+    res.setHeader('X-Content-Type-Options', 'nosniff')
+    res.send(buf)
+  } catch {
+    res.status(400).end()
+  }
 })
 
 const WARDROBE_ANALYZE_SCHEMA = {

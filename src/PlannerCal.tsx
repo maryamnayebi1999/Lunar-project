@@ -5,6 +5,8 @@ import { catIc } from './profile'
 import { moonPhase } from './moonbrain'
 import { blip } from './sound'
 import { Sprig, MoonStars, Tape, Ribbon, Stars } from './ScrapDeco'
+import { occasionsOnIso, occasionsInJalaliMonth, GIFT_DIR_META, yearsLabel } from './occasions'
+import { fmt } from './finlib'
 
 export type CalView = 'year' | 'month' | 'week' | 'day'
 type Props = {
@@ -32,6 +34,7 @@ const VIEWS: [CalView, string][] = [
 export default function PlannerCal({ y, m, setYM, view, setView, sel, setSel, onOpen, tasksOn, inPeriod }: Props) {
   const { s, set } = useS()
   const [qt, setQt] = useState('')
+  const [showBuiltin, setShowBuiltin] = useState(true)
   const today = todayIso()
   const tj = d2j(dnOfIso(today))
   const ph = moonPhase()
@@ -73,6 +76,10 @@ export default function PlannerCal({ y, m, setYM, view, setView, sel, setSel, on
     if (c === null) return <div key={'e' + i} className="pl-c pl-blank" />
     const iso = isoOf(c)
     const list = tasksOn(iso)
+    const occs = occasionsOnIso(iso, s.occasions, showBuiltin)
+    const dayGifts = s.gifts.filter((g) => g.date === iso)
+    const isHoliday = occs.some((o) => o.holiday)
+    const hasPersonalOcc = occs.some((o) => !o.builtin)
     const doneCount = list.filter((k) => isDoneOn(k, iso)).length
     const pl = s.placed['cal:' + iso] || []
     const ink = s.ink['sk:cal:' + iso]
@@ -80,7 +87,7 @@ export default function PlannerCal({ y, m, setYM, view, setView, sel, setSel, on
     const per = inPeriod(iso)
     const isT = iso === today
     const tp = list.length ? TAPE[(c * 7) % TAPE.length] : ''
-    const lim = tall ? 9 : 3
+    const lim = tall ? 9 : Math.max(1, 3 - Math.min(occs.length, 2))
     const pct = list.length ? Math.round((doneCount / list.length) * 100) : 0
     return (
       <button
@@ -90,7 +97,9 @@ export default function PlannerCal({ y, m, setYM, view, setView, sel, setSel, on
           'pl-c pl-cell-anim' +
           (isT ? ' pl-today' : '') +
           (per ? ' pl-per' : '') +
-          (fri ? ' pl-fri' : '') +
+          (fri || isHoliday ? ' pl-fri' : '') +
+          (isHoliday ? ' pl-holiday' : '') +
+          (hasPersonalOcc ? ' pl-has-occ' : '') +
           (iso === sel && !isT ? ' pl-sel' : '') +
           (tall ? ' pl-tall' : '') +
           (list.length >= 3 ? ' pl-busy' : '')
@@ -104,19 +113,26 @@ export default function PlannerCal({ y, m, setYM, view, setView, sel, setSel, on
         {tp && <i className="pl-tape" style={{ background: tp, transform: `rotate(${(c % 5) * 3 - 6}deg)` }} />}
         <div className="pl-chead">
           <b className="pl-n">{fa(d2j(c).jd)}</b>
-          {list.length > 0 && (
-            <span className="pl-dots-mini" aria-label={fa(list.length) + ' برنامه'}>
-              {list.slice(0, 4).map((k) => (
-                <i
-                  key={k.id}
-                  style={{ background: isDoneOn(k, iso) ? '#9ddbb8' : PEN[k.prio] }}
-                />
-              ))}
-            </span>
-          )}
+          <span className="pl-badges">
+            {dayGifts.length > 0 && (
+              <span className="pl-gmark" title={`${fa(dayGifts.length)} کادو`}>
+                🎁
+              </span>
+            )}
+            {list.length > 0 && (
+              <span className="pl-dots-mini" aria-label={fa(list.length) + ' برنامه'}>
+                {list.slice(0, 3).map((k) => (
+                  <i
+                    key={k.id}
+                    style={{ background: isDoneOn(k, iso) ? '#9ddbb8' : PEN[k.prio] }}
+                  />
+                ))}
+              </span>
+            )}
+          </span>
         </div>
         {per && <span className="pl-drop">🩸</span>}
-        {list.length > 0 && !per && <span className="pl-star">✦</span>}
+        {list.length > 0 && !per && !dayGifts.length && <span className="pl-star">✦</span>}
         {ink && <img className="pl-ink" src={ink} alt="" />}
         {pl.map((p) =>
           p.kind === 'img' ? (
@@ -148,6 +164,14 @@ export default function PlannerCal({ y, m, setYM, view, setView, sel, setSel, on
           )
         )}
         <div className="pl-t">
+          {occs.slice(0, tall ? 4 : 2).map((o) => (
+            <span
+              key={o.id}
+              className={'pl-occ' + (o.holiday ? ' hol' : o.builtin ? ' bi' : ' per')}
+            >
+              {o.emoji || '🎉'} {o.title}
+            </span>
+          ))}
           {list.slice(0, lim).map((k) => (
             <span key={k.id} className={isDoneOn(k, iso) ? 'pl-dn' : ''} style={{ color: isDoneOn(k, iso) ? '#a99bb5' : PEN[k.prio] }}>
               {k.start ? fa(k.start) + ' ' : ''}
@@ -174,6 +198,12 @@ export default function PlannerCal({ y, m, setYM, view, setView, sel, setSel, on
     sum += ts.length
     doneSum += ts.filter((k) => isDoneOn(k, iso)).length
     stk += (s.placed['cal:' + iso] || []).length
+  }
+  const monthOccs = occasionsInJalaliMonth(y, m, s.occasions, showBuiltin)
+  let monthGifts = 0
+  for (let i = 0; i < len; i++) {
+    const iso = isoOf(first + i)
+    monthGifts += s.gifts.filter((g) => g.date === iso).length
   }
   const monthPct = sum ? Math.round((doneSum / sum) * 100) : 0
 
@@ -206,6 +236,17 @@ export default function PlannerCal({ y, m, setYM, view, setView, sel, setSel, on
                 {l}
               </button>
             ))}
+            <button
+              type="button"
+              className={'pl-occtog' + (showBuiltin ? ' on' : '')}
+              onClick={() => {
+                setShowBuiltin((v) => !v)
+                blip(520)
+              }}
+              title="نمایش یا مخفی کردن مناسبت‌های رسمی و فرهنگی"
+            >
+              🎉 مناسبت‌ها
+            </button>
             <span className="pl-moonpill">
               {ph.emoji} {ph.name}
             </span>
@@ -283,9 +324,37 @@ export default function PlannerCal({ y, m, setYM, view, setView, sel, setSel, on
                     </div>
                     <button onClick={() => onOpen(sel)}>✍️ باز کردن صفحه</button>
                   </div>
-                  {tasksOn(sel).length === 0 && (
-                    <p className="pl-empty">برنامه‌ای برای این روز نیست؛ «باز کردن صفحه» را بزن ✨</p>
-                  )}
+                  {occasionsOnIso(sel, s.occasions, showBuiltin).map((o) => {
+                    const yl = o.builtin ? '' : yearsLabel(o, sel)
+                    return (
+                      <div className={'pl-row pl-row-occ' + (o.holiday ? ' hol' : o.builtin ? ' bi' : ' per')} key={o.id}>
+                        <span className="pl-time">{o.emoji || '🎉'}</span>
+                        <span>
+                          <b>{o.title}</b>
+                          {yl ? ` · ${yl}` : ''}
+                          {o.holiday ? ' (تعطیل رسمی)' : ''}
+                          {o.person ? ` · ${o.person}` : ''}
+                        </span>
+                      </div>
+                    )
+                  })}
+                  {s.gifts
+                    .filter((g) => g.date === sel)
+                    .map((g) => (
+                      <div className="pl-row pl-row-gift" key={g.id}>
+                        <span className="pl-time">{GIFT_DIR_META[g.dir].emoji}</span>
+                        <span>
+                          {g.title} ({GIFT_DIR_META[g.dir].label})
+                          {g.person ? ` · ${g.dir === 'received' ? 'از' : 'برای'} ${g.person}` : ''}
+                          {g.price ? ` · ${fmt(g.price)} تومان` : ''}
+                        </span>
+                      </div>
+                    ))}
+                  {tasksOn(sel).length === 0 &&
+                    occasionsOnIso(sel, s.occasions, showBuiltin).length === 0 &&
+                    s.gifts.filter((g) => g.date === sel).length === 0 && (
+                      <p className="pl-empty">برنامه‌ای برای این روز نیست؛ «باز کردن صفحه» را بزن ✨</p>
+                    )}
                   {tasksOn(sel).map((k) => (
                     <div className="pl-row" key={k.id}>
                       <span className="pl-time">{k.start ? fa(k.start) : '✦'}</span>
@@ -325,7 +394,12 @@ export default function PlannerCal({ y, m, setYM, view, setView, sel, setSel, on
                             ) : (
                               <button
                                 key={c}
-                                className={(isoOf(c) === today ? 'pl-tt ' : '') + (tasksOn(isoOf(c)).length ? 'pl-dd' : '')}
+                                className={
+                                  (isoOf(c) === today ? 'pl-tt ' : '') +
+                                  (tasksOn(isoOf(c)).length ? 'pl-dd ' : '') +
+                                  (occasionsOnIso(isoOf(c), s.occasions, showBuiltin).some((o) => o.holiday) ? 'pl-hh ' : '') +
+                                  (occasionsOnIso(isoOf(c), s.occasions, showBuiltin).some((o) => !o.builtin) ? 'pl-oo' : '')
+                                }
                                 onClick={() => {
                                   setSel(isoOf(c))
                                   setYM(y, mi + 1)
@@ -351,9 +425,34 @@ export default function PlannerCal({ y, m, setYM, view, setView, sel, setSel, on
                   value={note}
                   onChange={(e) => set((x) => ({ ...x, dayNotes: { ...x.dayNotes, [noteKey]: e.target.value } }))}
                 />
+                <div className="pl-nh">🎉 مناسبت‌های این ماه ({fa(monthOccs.length)})</div>
+                <div className="pl-moccs">
+                  {monthOccs.length === 0 ? (
+                    <small>مناسبتی در این ماه ثبت نشده.</small>
+                  ) : (
+                    monthOccs.slice(0, 7).map((item) => (
+                      <button
+                        key={item.occ.id + item.iso}
+                        type="button"
+                        className={'pl-mocc' + (item.occ.holiday ? ' hol' : item.occ.builtin ? ' bi' : ' per')}
+                        onClick={() => {
+                          setSel(item.iso)
+                          onOpen(item.iso)
+                        }}
+                      >
+                        <b>{fa(item.jd)}</b>
+                        <span>
+                          {item.occ.emoji || '🎉'} {item.occ.title}
+                        </span>
+                      </button>
+                    ))
+                  )}
+                </div>
                 <div className="pl-nh">✦ آمار ماه</div>
                 <small>
                   {fa(sum)} برنامه · {fa(doneSum)} تکمیل
+                  <br />
+                  {fa(monthOccs.length)} مناسبت · {fa(monthGifts)} کادو
                   <br />
                   {fa(stk)} استیکر و عکس
                 </small>
@@ -400,7 +499,9 @@ export default function PlannerCal({ y, m, setYM, view, setView, sel, setSel, on
           <div className="pl-legend">
             <span style={{ color: PEN[1] }}>● مهم</span>
             <span style={{ color: PEN[2] }}>● متوسط</span>
-            <span style={{ color: PEN[3] }}>● کم</span>
+            <span style={{ color: '#c0284f' }}>● تعطیل</span>
+            <span>🎂 مناسبت</span>
+            <span>🎁 کادو</span>
             <span>🩸 پریود</span>
             <span>✦ دارای برنامه</span>
           </div>

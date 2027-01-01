@@ -3,6 +3,7 @@ import { fa } from './jalali'
 import { confetti } from './ui'
 import { blip } from './sound'
 import { discoverWebDirect } from './webDiscover'
+import { apiFetchJson } from './api'
 import { PERSIAN_BOOK_CATEGORIES } from './persianMedia'
 
 export type DiscoverKind = 'book' | 'movie' | 'series' | 'anime' | 'any'
@@ -102,8 +103,14 @@ export default function AiDiscover({
       let trQuery = ''
 
       if (useEng === 'ai') {
-        try {
-          const r = await fetch('/api/discover', {
+        const res = await apiFetchJson<{
+          items?: DiscoverItem[]
+          rawText?: string
+          sources?: Source[]
+          error?: string
+        }>(
+          '/api/discover',
+          {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
@@ -116,33 +123,47 @@ export default function AiDiscover({
               favorites: favorites.slice(0, 12),
               genres: genres.slice(0, 8),
             }),
+          },
+          32000
+        )
+        if (res.ok && res.data) {
+          list = Array.isArray(res.data.items) ? res.data.items : []
+          raw = res.data.rawText || ''
+          srcs = Array.isArray(res.data.sources) ? res.data.sources : []
+        } else if (res.unavailable) {
+          // On GitHub Pages without a backend API server, immediately switch to live public-web discovery
+          const direct = await discoverWebDirect({
+            kind: targetKind,
+            mode,
+            query: query.trim(),
+            mood,
+            category: activeCat,
+            persianOnly: usePersianBooks,
+            sourcePref: 'all',
+            excludeTitles: activeExclude,
           })
-          const data = (await r.json().catch(() => ({}))) as {
-            items?: DiscoverItem[]
-            rawText?: string
-            sources?: Source[]
-            error?: string
-          }
-          if (!r.ok) {
-            setItems([])
-            setSources([])
-            setErr(data.error || 'دریافت پیشنهاد هوش مصنوعی انجام نشد.')
-            setErrCanFallback(true)
-            return
-          }
-          list = Array.isArray(data.items) ? data.items : []
-          raw = data.rawText || ''
-          srcs = Array.isArray(data.sources) ? data.sources : []
-        } catch {
-          setErr('ارتباط با سرور هوش مصنوعی برقرار نشد. از منبع فارسی یا اینترنت زنده استفاده کن.')
+          list = direct.items
+          srcs = direct.sources
+          trQuery = direct.translatedQuery || ''
+          setErr('سرور هوش مصنوعی روی GitHub Pages متصل نیست؛ نتایج زندهٔ زیر مستقیماً از منابع عمومی وب (Wikipedia / Open Library / iTunes / TVmaze / Kitsu) دریافت شدند.')
+        } else {
+          setItems([])
+          setSources([])
+          setErr(res.error || 'دریافت پیشنهاد هوش مصنوعی انجام نشد.')
           setErrCanFallback(true)
           return
         }
       } else {
-        // First try server proxy (so CORS/timeouts are cleaner), gracefully falling back to direct client web fetch (for GitHub Pages!)
+        // First try server proxy (when configured), gracefully falling back to direct client web fetch (GitHub Pages)
         let handled = false
-        try {
-          const r = await fetch('/api/discover/web', {
+        const res = await apiFetchJson<{
+          items?: DiscoverItem[]
+          rawText?: string
+          sources?: Source[]
+          translatedQuery?: string
+        }>(
+          '/api/discover/web',
+          {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
@@ -155,24 +176,15 @@ export default function AiDiscover({
               sourcePref: isDirectFa ? 'fa' : 'all',
               excludeTitles: activeExclude,
             }),
-          })
-          if (r.ok) {
-            const data = (await r.json().catch(() => ({}))) as {
-              items?: DiscoverItem[]
-              rawText?: string
-              sources?: Source[]
-              translatedQuery?: string
-            }
-            if (Array.isArray(data.items) && data.items.length > 0) {
-              list = data.items
-              raw = data.rawText || ''
-              srcs = Array.isArray(data.sources) ? data.sources : []
-              trQuery = data.translatedQuery || ''
-              handled = true
-            }
-          }
-        } catch {
-          // Will run direct client-side fetch below (supports GitHub Pages & offline-first fallback)
+          },
+          15000
+        )
+        if (res.ok && res.data && Array.isArray(res.data.items) && res.data.items.length > 0) {
+          list = res.data.items
+          raw = res.data.rawText || ''
+          srcs = Array.isArray(res.data.sources) ? res.data.sources : []
+          trQuery = res.data.translatedQuery || ''
+          handled = true
         }
         if (!handled) {
           const direct = await discoverWebDirect({

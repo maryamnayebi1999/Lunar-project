@@ -3,6 +3,7 @@ import MoonChat, { ImportTab } from './MoonChat'
 import { useS, uid, Task, Tabs, occurs, isDoneOn } from '../store'
 import { Stat, Stats } from '../ui'
 import { todayIso, faDate, fa, dnOfIso, isoOf } from '../jalali'
+import { apiFetchJson } from '../api'
 type Slot={time:string;label:string;id?:string;mins?:number}
 const hm=(m:number)=>`${String(Math.floor(m/60)).padStart(2,'0')}:${String(m%60).padStart(2,'0')}`
 const toM=(s:string)=>{const[h,m]=s.split(':').map(Number);return h*60+m}
@@ -20,10 +21,21 @@ export default function Companion({go,opn}:{go?:(s:string,sub?:string)=>void;opn
     setBriefBusy(true);setBriefErr('')
     try{
       const context={userName:s.life.name||'',todayIso:d,jalaliDate:faDate(d),openTasksToday:today.slice(0,10).map(k=>({title:k.title,prio:k.prio,mins:k.mins,start:k.start||null})),overdueCount:overdue.length,focusMinsToday:s.sessions.filter(x=>x.date===d).reduce((a,b)=>a+b.mins,0),waterGlassesToday:+(s.dayNotes['water:'+d]||0),winsToday:s.tasks.filter(t=>t.done&&t.date===d).slice(0,5).map(t=>t.title)}
-      const res=await fetch('/api/moon/brief',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({kind,context})})
-      const data=await res.json().catch(()=>({}))
-      if(!res.ok)throw new Error(data?.error||'دریافت خلاصه هوشمند انجام نشد.')
-      setAiBrief({kind,text:data.text||''})
+      const res=await apiFetchJson<{text?:string;error?:string}>('/api/moon/brief',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({kind,context})},28000)
+      if(!res.ok){
+        if(res.unavailable){
+          const focusToday=s.sessions.filter(x=>x.date===d).reduce((a,b)=>a+b.mins,0)
+          const waterToday=+(s.dayNotes['water:'+d]||0)
+          const topTasks=[...overdue,...today].slice(0,3).map(t=>t.title).join('، ')
+          const text=kind==='morning'
+            ?`خلاصهٔ محلی صبح (${faDate(d)}): امروز ${fa(today.length)} کار باز${overdue.length?` و ${fa(overdue.length)} کار عقب‌افتاده`:''} داری.${topTasks?` اولویت‌های پیشنهادی: ${topTasks}.`:' روز خلوتی داری — می‌توانی یک قدم کوچک برای هدف اصلی‌ات برداری.'}\n(سرور هوش مصنوعی روی GitHub Pages متصل نیست؛ این جمع‌بندی روی دستگاه ساخته شد.)`
+            :`مرور محلی شب (${faDate(d)}): امروز ${fa(wins.length)} کار تکمیل کردی، ${fa(focusToday)} دقیقه تمرکز داشتی و ${fa(waterToday)} لیوان آب ثبت شده.${today.length?` ${fa(today.length)} کار باز را می‌توانی با خیال راحت به فردا منتقل کنی.`:' همه کارهای امروز بسته شده؛ خسته نباشی!'}\n(سرور هوش مصنوعی روی GitHub Pages متصل نیست؛ این جمع‌بندی روی دستگاه ساخته شد.)`
+          setAiBrief({kind,text})
+          return
+        }
+        throw new Error(res.error||'دریافت خلاصه هوشمند انجام نشد.')
+      }
+      setAiBrief({kind,text:res.data?.text||''})
     }catch(e:any){setBriefErr(e?.message||'خطا در ارتباط با هوش مصنوعی.')}
     finally{setBriefBusy(false)}
   }

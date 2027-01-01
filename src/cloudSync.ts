@@ -20,12 +20,12 @@ export const BUCKET_KEYS = [
 export type BucketKey = (typeof BUCKET_KEYS)[number]
 
 export const BUCKET_FIELDS: Record<BucketKey, Array<keyof State>> = {
-  tasks: ['tasks', 'reminders', 'habits'],
+  tasks: ['tasks', 'reminders', 'habits', 'occasions'],
   books: ['books', 'readLog'],
   media: ['media'],
-  lists: ['lists'],
+  lists: ['lists', 'gifts'],
   journal: ['journal', 'sessions'],
-  beauty: ['products', 'routines', 'routineLog'],
+  beauty: ['products', 'routines', 'routineLog', 'academyLessons'],
   wellness: ['rest', 'cycles', 'cycleLogs', 'weights', 'workouts', 'meds'],
   finance: ['txs', 'budgets', 'savings', 'subs', 'debts', 'loans', 'finCats'],
   goals: ['goals'],
@@ -286,6 +286,7 @@ export function mergeBucketData(
           ...l,
           days: mergeStringArrays(l.days, r.days),
         })),
+        occasions: mergeObjectArrays(local.occasions, remote.occasions, byId),
       })
     case 'books': {
       const lLog = asObj(local.readLog)
@@ -310,6 +311,7 @@ export function mergeBucketData(
           ...l,
           items: mergeObjectArrays(l.items, r.items, byId),
         })),
+        gifts: mergeObjectArrays(local.gifts, remote.gifts, byId),
       })
     case 'journal':
       return stripUndefined({

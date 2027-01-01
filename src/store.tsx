@@ -1,10 +1,12 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, ReactNode } from 'react'
 import { idbReadState, idbWriteState, requestPersistentStorage, shouldMirrorLocal } from './idbStore'
 import { DEFAULT_FIN_CATS, type FinCat, type Loan } from './financeLoans'
-export type { FinCat, Loan }
+import { normalizeAcademyLesson, type AestheticLesson } from './academyUtils'
+import { normalizeGift, normalizeOccasion, type Gift, type Occasion } from './occasions'
+export type { FinCat, Loan, AestheticLesson, Occasion, Gift }
 export type Book={id:string;title:string;author:string;category:string;status:'toread'|'reading'|'done';progress:number;fav:boolean;notes:string;cover?:string;photo?:string;pages?:number;page?:number;readMin?:number;startDate?:string;endDate?:string;rating?:number}
 export type Task={id:string;title:string;cat:string;date:string;mins:number;prio:1|2|3;done:boolean;start?:string;end?:string;repeat?:'none'|'daily'|'weekly';doneDates?:string[]}
-export type Product={id:string;name:string;brand:string;cat:string;skin:string;actives:string;howto:string;fav:boolean;notes:string;img?:string}
+export type Product={id:string;name:string;brand:string;cat:string;skin:string;actives:string;howto:string;fav:boolean;notes:string;img?:string;deskPos?:{x:number;z:number}}
 export type Routine={id:string;name:string;when:'am'|'pm';items:string[]}
 export type Journal={id:string;date:string;mood:string;energy:number;gratitude:string;wins:string[];hard:string;text:string;memory:string}
 export type Rest={date:string;sleep:number;quality:number;mood:number;energy:number;note:string}
@@ -39,8 +41,8 @@ export type WardrobeSeason='all'|'spring'|'summer'|'autumn'|'winter'
 export type WardrobeItem={id:string;name:string;cat:WardrobeCat;color:string;season:WardrobeSeason;occasion:string;brand:string;notes:string;img?:string;fav:boolean;wears:number;lastWorn?:string}
 export type Outfit={id:string;name:string;itemIds:string[];occasion:string;season:WardrobeSeason;notes:string;fav:boolean;wears:number;lastWorn?:string;createdAt:string}
 export interface Settings{morning:string;evening:string;lang:'fa'|'en';theme:'purple'|'rose'|'midnight';mode:'auto'|'light'|'dark';quietFrom:string;quietTo:string;notify:boolean;scheduled:boolean}
-export interface State{books:Book[];tasks:Task[];products:Product[];routines:Routine[];routineLog:Record<string,string[]>;journal:Journal[];rest:Rest[];cycles:Cycle[];cycleLogs:Record<string,CycleLog>;sessions:Session[];reminders:Reminder[];placed:Record<string,Placed[]>;favStickers:string[];customStickers:Custom[];goals:Goal[];readLog:Record<string,number>;dayNotes:Record<string,string>;notified:Record<string,boolean>;hot:Record<string,Box>;ink:Record<string,string>;txs:Tx[];budgets:Record<string,number>;savings:Saving[];subs:Sub[];debts:Debt[];loans:Loan[];finCats:FinCat[];media:Media[];habits:Habit[];lists:ListT[];weights:Weight[];workouts:Workout[];meds:Med[];wardrobe:WardrobeItem[];outfits:Outfit[];life:Life;settings:Settings}
-export const empty:State={books:[],tasks:[],products:[],routines:[{id:'am',name:'روتین صبح',when:'am',items:[]},{id:'pm',name:'روتین شب',when:'pm',items:[]}],routineLog:{},journal:[],rest:[],cycles:[],cycleLogs:{},sessions:[],reminders:[],placed:{},favStickers:[],customStickers:[],goals:[],readLog:{},dayNotes:{},notified:{},hot:{},ink:{},txs:[],budgets:{},savings:[],subs:[],debts:[],loans:[],finCats:DEFAULT_FIN_CATS,media:[],habits:[],lists:[],weights:[],workouts:[],meds:[],wardrobe:[],outfits:[],life:{name:'',applied:false,goals:[],pipe:[],papers:[],refl:{},learn:{},errors:[],body:[]},settings:{morning:'08:00',evening:'21:00',lang:'fa',theme:'purple',mode:'auto',quietFrom:'22:30',quietTo:'07:00',notify:false,scheduled:true}}
+export interface State{books:Book[];tasks:Task[];occasions:Occasion[];gifts:Gift[];products:Product[];routines:Routine[];routineLog:Record<string,string[]>;academyLessons:AestheticLesson[];journal:Journal[];rest:Rest[];cycles:Cycle[];cycleLogs:Record<string,CycleLog>;sessions:Session[];reminders:Reminder[];placed:Record<string,Placed[]>;favStickers:string[];customStickers:Custom[];goals:Goal[];readLog:Record<string,number>;dayNotes:Record<string,string>;notified:Record<string,boolean>;hot:Record<string,Box>;ink:Record<string,string>;txs:Tx[];budgets:Record<string,number>;savings:Saving[];subs:Sub[];debts:Debt[];loans:Loan[];finCats:FinCat[];media:Media[];habits:Habit[];lists:ListT[];weights:Weight[];workouts:Workout[];meds:Med[];wardrobe:WardrobeItem[];outfits:Outfit[];life:Life;settings:Settings}
+export const empty:State={books:[],tasks:[],occasions:[],gifts:[],products:[],routines:[{id:'am',name:'روتین صبح',when:'am',items:[]},{id:'pm',name:'روتین شب',when:'pm',items:[]}],routineLog:{},academyLessons:[],journal:[],rest:[],cycles:[],cycleLogs:{},sessions:[],reminders:[],placed:{},favStickers:[],customStickers:[],goals:[],readLog:{},dayNotes:{},notified:{},hot:{},ink:{},txs:[],budgets:{},savings:[],subs:[],debts:[],loans:[],finCats:DEFAULT_FIN_CATS,media:[],habits:[],lists:[],weights:[],workouts:[],meds:[],wardrobe:[],outfits:[],life:{name:'',applied:false,goals:[],pipe:[],papers:[],refl:{},learn:{},errors:[],body:[]},settings:{morning:'08:00',evening:'21:00',lang:'fa',theme:'purple',mode:'auto',quietFrom:'22:30',quietTo:'07:00',notify:false,scheduled:true}}
 const KEY='lunar-v1'
 function norm(o:any):State{
   const base:any=o&&typeof o==='object'&&!Array.isArray(o)?o:{}
@@ -114,7 +116,14 @@ function norm(o:any):State{
         kind:c.kind as 'in'|'out',
       }))
     : [...DEFAULT_FIN_CATS]
+  s.academyLessons=(Array.isArray(base.academyLessons)?base.academyLessons:[]).map((ls:unknown)=>normalizeAcademyLesson(ls)).filter((ls:AestheticLesson|null):ls is AestheticLesson=>Boolean(ls))
+  s.products=s.products.map((p:any)=>{
+    const dp=p.deskPos&&typeof p.deskPos==='object'&&isFinite(+p.deskPos.x)&&isFinite(+p.deskPos.z)?{x:+p.deskPos.x,z:+p.deskPos.z}:undefined
+    return {...p,deskPos:dp}
+  })
   s.tasks=s.tasks.map((k:any)=>({...k,doneDates:Array.isArray(k.doneDates)?k.doneDates:undefined}))
+  s.occasions=(Array.isArray(base.occasions)?base.occasions:[]).map((o:unknown)=>normalizeOccasion(o,uid)).filter((o:Occasion|null):o is Occasion=>Boolean(o))
+  s.gifts=(Array.isArray(base.gifts)?base.gifts:[]).map((g:unknown)=>normalizeGift(g,uid)).filter((g:Gift|null):g is Gift=>Boolean(g))
   return s as State}
 function load():State{try{const r=localStorage.getItem(KEY);if(r)return norm(JSON.parse(r))}catch(e){console.error(e)}return empty}
 export const uid=()=>Math.random().toString(36).slice(2,10)
